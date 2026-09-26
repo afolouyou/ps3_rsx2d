@@ -57,16 +57,27 @@ checkerboard (`#109AC4` / `#115704`) from `make_checker`.
   the useless `Booting ... failed! Reason: Invalid file or folder`.
 - `--allow-any-location` is required (it is an AppImage-style install in
   `/opt/rpcs3`). `--no-gui` still creates a real Vulkan window.
-- Config and logs live under `XDG_CONFIG_HOME` / `XDG_CACHE_HOME`
-  (`.../arch-build/.config/rpcs3`, `.../arch-build/.cache/rpcs3/RPCS3.log`),
-  **not** `~/.config/rpcs3`. The real emulator process is
-  `/opt/rpcs3/AppRun.wrapped`, not `rpcs3` — `pgrep rpcs3` finds nothing.
-- The window title carries the truth: `FPS: 60.01 | Vulkan | ...rsx2d_sample.self`.
-- Synthetic X11 input (`xdotool key --window`) is unreliable and RPCS3 maps some
-  keys to *close the window*. Don't trust pad input from automation; drive pad
-  state from inside the guest instead.
-- `cellSpurs ... ExceptionEventHandler` lines in the log are unresolved-import
-  *notices*, not errors. Real trouble shows as `RSX: (Critical|Error)`.
+- Proven launch recipe (repeatedly reliable):
+  `setsid nohup env DISPLAY=:1 QT_QPA_PLATFORM=xcb rpcs3 --allow-any-location --no-gui build/sample/rsx2d_sample.self > /tmp/opencode/r.log 2>&1 < /dev/null & disown`
+  then, in a *separate* tool call: `xdotool search --name 'rsx2d'` for the window
+  id and `import -window <id> /tmp/opencode/f.png`. **Never** `pkill -f
+  AppRun.wrapped` inside the launch command — the pattern matches the shell's
+  own `-c` string and the shell kills itself, often taking the instance with it
+  (the instance then dies within seconds). Clean up via
+  `for p in $(pgrep -f AppRun.wrapped); do [ "$p" != "$$" ] && kill "$p"; done`.
+- **Do not spawn RPCS3 through the PTY tool**: it receives a `closeEvent` ~13s
+  in. Do not send `xdotool key` synthetic input — RPCS3 maps keys to close the
+  window. Without `QT_QPA_PLATFORM=xcb` Qt picks Wayland: the process renders
+  but the window has no name and `xdotool search` finds nothing.
+- The guest's `fprintf(stderr, ...)` goes to
+  `$XDG_CACHE_HOME/rpcs3/TTY.log`, not RPCS3.log, and RPCS3 drops the guest's
+  **argv** (so `--flags` never reach the app; the sample's `--selftest` only
+  works if `do_selftest = 1` is hardcoded in `main.c`).
+- `sys_process_exit [1]` appears on every shutdown — it does **not** prove the
+  guest exited on its own.
+- Guest-PPU reads of the framebuffer (`fb.ptr`) return **zeros** in RPCS3 (GPU
+  writes are not reflected in guest-visible memory): readback cannot validate
+  rendering, only host-side window snapshots can.
 
 ## Architecture
 
@@ -74,13 +85,20 @@ checkerboard (`#109AC4` / `#115704`) from `make_checker`.
   the app's own `memalign`'d region (sample uses 32 MiB); buffers and texture are
   carved from it. No `malloc` in the library.
 - **Command list API.** The app fills `ps3_rsx2d_cmd[]` each frame and
-  `ps3_rsx2d_draw()` splits it into two GPU passes: opaque fill quads (7
-  floats/vertex, blend **off**), then textured quads (9 floats/vertex, half-float
+  `ps3_rsx2d_draw()` splits it into **three** GPU passes: opaque fill quads
+  (`FILL_RECT`, 7 floats/vertex, blend **off**), translucent quads
+  (`BLEND_RECT`, color `0xAARRGGBB`, drawn in per-alpha runs via constant-color
+  blending), then textured quads (`TEXTURED_QUAD`, 9 floats/vertex, half-float
   UVs in `PS3_RSX2D_UV_SCALE=1024` units, src-alpha blend, `A8R8G8B8` LINEAR).
-  Colors are `0x00RRGGBB` — there is no alpha channel in `color`.
-- **`FILL_RECT` cannot be translucent.** `ps3_rsx2d.c:493` sets
-  `rsxSetBlendEnable(..., GCM_FALSE)`. A semi-transparent panel needs a new
-  command kind or a textured quad; do not assume you can pass an alpha color.
+  Pass order is fixed and independent of command order.
+- **Blue-quad alpha is real, SRC_ALPHA is a trap on RPCS3.** The display-buffer
+  surface in RPCS3 ignores the fragment alpha with `SRC_ALPHA` factors — output
+  comes out fully opaque no matter the alpha (vertex color, shader constant, or
+  texture texel all behave as alpha=1). `NV4097_SET_BLEND_COLOR` is packed
+  `0xAARRGGBB` and **works** in RPCS3, so `BLEND_RECT` is emitted with
+  `GCM_CONSTANT_ALPHA`/`GCM_ONE_MINUS_CONSTANT_ALPHA` keyed on the register
+  alpha; each run of quads sharing an alpha byte is its own draw call. This is
+  also valid GCM code for real hardware.
 - **Real caps:** `PS3_RSX2D_MAX_CMDS 8192`, `MAX_VERTS = 8192*4`,
   `MAX_TEX_QUADS 8192`. Framebuffers are **caller-owned with no library cap** —
   `ps3_rsx2d_add_framebuffer()` just `rsxMemalign`s and calls
@@ -108,16 +126,26 @@ checkerboard (`#109AC4` / `#115704`) from `make_checker`.
 
 ### Shaders
 
-`lib/src/ps3_rsx2d_{color,tex}_{vpo,fpo}.h` are **committed prebuilt cgcomp
-blobs**; normal builds never invoke the compiler. `cgcomp` is on PATH but the
-NVIDIA Cg Toolkit is not installed on Linux, so regenerating a `.vcg` is not a
-routine operation — treat the blobs as frozen.
+Sources live in `shaders/` (`rect.vcg|fcg` for the two solid-color passes,
+`tex.vcg|fcg` for the sprite pass) and are compiled by `tools/gen_shaders.py`
+(`CGCOMP=/opt/ps3dev/bin/cgcomp tools/gen_shaders.py`), which emits the
+`lib/src/{color,tex}_{vpo,fpo}.h` headers. cgcomp **takes the output path as a
+positional argument** (`-v src.vcg out.vpo`, `-f src.fcg out.fpo`); `-o` exits 0
+and silently writes nothing. `cgcomp -d <src> <out>` dumps the NV assembly to
+`<out>.dump`. Cg conventions used here: inputs named `position` (float3:
+POSITION), `color` (float4: COLOR0), `texcoord` (float2: TEXCOORD0), fragment
+`uniform sampler2D texture`, output `oColor : COLOR0`, fp40/vp40 profiles.
+After regenerating a header, update the `PS3_RSX2D_*_WORDS` macros in
+`lib/src/ps3_rsx2d.c` to `((<py_bytes> + 3u) / 4u)` — sizes are 160/80/192/128
+for rect_vp/rect_fp/tex_vp/tex_fp.
 
 ## Sample input
 
-`read_pad()` in `sample/main.c` — **LEFT/RIGHT** toggles scene (not the D-pad
-generically), **CROSS** toggles the texture, **START** quits. All edge-detected
-against a `static prev_*` triple. `ioPadInit(7)` once, before the loop.
+`read_pad()` in `sample/main.c` — **L1/R1** opens/closes the Quick Menu (which
+**defaults to open at boot**), **UP/DOWN** moves the selected item, **CROSS**
+activates an item (and doubles as the scene texture toggle), **CIRCLE/TRIANGLE**
+close, **START** quits. All edge-detected against a `static prev_*` triple.
+`ioPadInit(7)` once, before the loop. The library itself never touches input.
 
 ## Working order for the Quick Menu
 

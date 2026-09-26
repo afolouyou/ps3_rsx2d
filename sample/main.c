@@ -1,16 +1,21 @@
 /* rsx2d sample — exercises the full lib path:
  *   init -> 2 display buffers -> textured sprite + colored quads -> flip
+ * plus the Quick Menu layer, opened with L1.
  *   pad: LEFT/RIGHT switch scene, CROSS toggles texture, START quits.
+ *        L1 toggles the Quick Menu; inside it UP/DOWN navigate,
+ *        CROSS activates, CIRCLE/TRIANGLE close.
  */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <malloc.h>
 #include <unistd.h>
+#include <sys/time.h>
 
 #include <io/pad.h>
 
 #include "ps3_rsx2d.h"
+#include "quickmenu.h"
 
 #define MAX_BUFFERS 2
 #define MAX_COMMANDS 8192
@@ -25,40 +30,51 @@ extern int rsx2d_nim_frame(ps3_rsx2d_cmd *cmds, int max_cmds);
 extern const char *rsx2d_nim_tag(void);
 #endif
 
-/* Poll the first active pad. Returns flags (rising-edge latched) for
- * scene toggle and texture toggle every frame. */
-static void read_pad(int *quit, int *scene_flip, int *tex_flip)
+/* Rising-edge pad state for one frame. */
+typedef struct {
+  int quit;
+  int scene_flip;
+  int tex_flip;
+  int up, down, circle, triangle, l1, r1;
+} pad_input;
+
+/* Poll the first active pad and latch every button on its rising edge, so
+ * holding a direction cannot make the sample flip scenes every frame. */
+static void read_pad(pad_input *in)
 {
-  static int prev_l = 0, prev_r = 0, prev_c = 0;
+  static padData prev;
   padInfo info;
   padData data;
+  int i;
 
+  memset(in, 0, sizeof(*in));
   memset(&info, 0, sizeof(info));
   ioPadGetInfo(&info);
-  if (quit)
-    *quit = 0;
-  if (scene_flip)
-    *scene_flip = 0;
-  if (tex_flip)
-    *tex_flip = 0;
 
-  for (int i = 0; i < MAX_PADS; i++) {
-    if (info.status[i]) {
-      memset(&data, 0, sizeof(data));
-      ioPadGetData(i, &data);
-      if (quit && data.BTN_START)
-        *quit = 1;
-      if (scene_flip && (data.BTN_LEFT || data.BTN_RIGHT) && !(prev_l || prev_r))
-        *scene_flip = 1;
-      if (tex_flip && data.BTN_CROSS && !prev_c)
-        *tex_flip = 1;
-      prev_l = data.BTN_LEFT;
-      prev_r = data.BTN_RIGHT;
-      prev_c = data.BTN_CROSS;
-      return;
-    }
+  for (i = 0; i < MAX_PADS; i++) {
+    if (!info.status[i])
+      continue;
+
+    memset(&data, 0, sizeof(data));
+    ioPadGetData(i, &data);
+
+    in->quit = data.BTN_START;
+    in->scene_flip = (data.BTN_LEFT || data.BTN_RIGHT) && !(prev.BTN_LEFT || prev.BTN_RIGHT);
+    in->tex_flip = data.BTN_CROSS && !prev.BTN_CROSS;
+    in->up = data.BTN_UP && !prev.BTN_UP;
+    in->down = data.BTN_DOWN && !prev.BTN_DOWN;
+    in->circle = data.BTN_CIRCLE && !prev.BTN_CIRCLE;
+    in->triangle = data.BTN_TRIANGLE && !prev.BTN_TRIANGLE;
+    in->l1 = data.BTN_L1 && !prev.BTN_L1;
+    in->r1 = data.BTN_R1 && !prev.BTN_R1;
+
+    prev = data;
+    return;
   }
-  prev_l = prev_r = prev_c = 0;
+
+  /* No connected pad: drop the latches so a button held while the pad is
+   * unplugged (or replugged) does not fire a spurious edge. */
+  memset(&prev, 0, sizeof(prev));
 }
 
 static void make_checker(uint32_t *tex, int w, int h)
@@ -74,10 +90,113 @@ static void make_checker(uint32_t *tex, int w, int h)
   }
 }
 
+/* One-shot self test: draws a translucent red panel over a known background
+ * and a textured quad, then reports the sampled pixels over the TTY. This
+ * proves blending and texture sampling without a host-side window. */
+static int selftest(uint16_t width, uint16_t height)
+{
+  ps3_rsx2d_fb fb;
+  ps3_rsx2d_cmd cmds[8];
+  uint32_t *tex;
+  int count = 0;
+  int bad = 0;
+  int frames = 0;
+
+  memset(&fb, 0, sizeof(fb));
+  if (!ps3_rsx2d_add_framebuffer(&fb, width, height, 0)) {
+    fprintf(stderr, "rsx2d: selftest framebuffer failed\n");
+    return 1;
+  }
+
+  tex = (uint32_t *)memalign(64, TEX_W * TEX_H * 4);
+  if (tex == NULL)
+    return 1;
+  /* Flat opaque blue over the whole texture: any other colour at the sprite
+   * means the texture was not sampled. */
+  for (int i = 0; i < TEX_W * TEX_H; i++)
+    tex[i] = 0xff0000ffu;
+  ps3_rsx2d_set_texture(TEX_W, TEX_H, tex);
+
+  ps3_rsx2d_flip(0);
+
+  cmds[count].kind = PS3_RSX2D_CMD_BLEND_RECT;
+  cmds[count].x = 0;
+  cmds[count].y = 0;
+  cmds[count].w = width;
+  cmds[count].h = height;
+  cmds[count].color = 0x80ff0000u; /* 50% red */
+  count++;
+
+  cmds[count].kind = PS3_RSX2D_CMD_TEXTURED_QUAD;
+  cmds[count].x = width / 4;
+  cmds[count].y = height / 4;
+  cmds[count].w = width / 2;
+  cmds[count].h = height / 2;
+  cmds[count].u0 = 0;
+  cmds[count].v0 = 0;
+  cmds[count].u1 = PS3_RSX2D_UV_SCALE;
+  cmds[count].v1 = PS3_RSX2D_UV_SCALE;
+  cmds[count].color = 0xffffffffu;
+  count++;
+
+  while (frames < 8) {
+    ps3_rsx2d_wait_flip();
+    ps3_rsx2d_bind_framebuffer(&fb);
+    ps3_rsx2d_clear(0x00000000u);
+    ps3_rsx2d_draw(cmds, count);
+    ps3_rsx2d_flip(0);
+    frames++;
+    /* Let the RSX drain so the host-side capture is not mid-frame. */
+    usleep(200000);
+  }
+
+  ps3_rsx2d_clear_texture();
+  ps3_rsx2d_shutdown();
+
+  {
+    uint32_t *px = fb.ptr;
+    uint32_t corner = px[(uint32_t)(height / 8) * (uint32_t)fb.width + (width / 8)];
+    uint32_t centre = px[(uint32_t)(height / 2) * (uint32_t)fb.width + (width / 2)];
+    uint32_t expected_corner = 0x80000000u; /* 50% red over black */
+
+    fprintf(stderr, "rsx2d: selftest corner=%08x expect~%08x\n",
+            corner, expected_corner);
+    fprintf(stderr, "rsx2d: selftest centre=%08x expect 0000ffff\n", centre);
+
+    if (corner < 0x60000000u || corner > 0xa0000000u) {
+      fprintf(stderr, "rsx2d: selftest FAIL blend (no alpha applied)\n");
+      bad = 1;
+    }
+    if (centre != 0x0000ffffu) {
+      fprintf(stderr, "rsx2d: selftest FAIL texture (not sampled)\n");
+      bad = 1;
+    }
+    if (!bad)
+      fprintf(stderr, "rsx2d: selftest PASS\n");
+  }
+
+  free(tex);
+  free(fb.ptr);
+  return bad;
+}
+
 int main(s32 argc, const char *argv[])
 {
-  (void)argc;
-  (void)argv;
+  int boot_open = 1;
+  int do_selftest = 0;
+  int i;
+
+  /* The Quick Menu starts open so the feature is visible on boot; L1, CIRCLE
+   * or TRIANGLE close it. A boot flag is accepted for real hardware, but note
+   * RPCS3 parses unknown --flags itself and refuses to boot, and it does not
+   * pass the host environment through to the guest either, so neither is a
+   * way to control this from an emulator command line. */
+  for (i = 1; i < (int)argc; i++) {
+    if (argv[i] && strcmp(argv[i], "--closed") == 0)
+      boot_open = 0;
+    if (argv[i] && strcmp(argv[i], "--selftest") == 0)
+      do_selftest = 1;
+  }
 
   void *host_addr;
   ps3_rsx2d_fb fb[2];
@@ -88,6 +207,28 @@ int main(s32 argc, const char *argv[])
   int scene = 0;
   int tex_on = 1;
   int quit = 0;
+  quickmenu menu;
+  pad_input in;
+  qm_item items[QM_MAX_ITEMS];
+
+  items[0].name = "Resume";
+  items[0].enabled = 1;
+  items[1].name = "Sound Settings";
+  items[1].enabled = 1;
+  items[2].name = "Devices";
+  items[2].enabled = 1;
+  items[3].name = "Friends";
+  items[3].enabled = 1;
+  items[4].name = "Notifications";
+  items[4].enabled = 1;
+  items[5].name = "Settings";
+  items[5].enabled = 1;
+  items[6].name = "Power";
+  items[6].enabled = 1;
+  for (int i = 7; i < QM_MAX_ITEMS; i++) {
+    items[i].name = "";
+    items[i].enabled = 0;
+  }
 
   for (int i = 0; i < MAX_BUFFERS; i++)
     memset(&fb[i], 0, sizeof(fb[i]));
@@ -106,6 +247,16 @@ int main(s32 argc, const char *argv[])
     fprintf(stderr, "rsx2d: no resolution\n");
     return 1;
   }
+
+  if (do_selftest) {
+    int rc = selftest(width, height);
+    free(host_addr);
+    return rc;
+  }
+
+  qm_init(&menu, items, 7, width, height);
+  if (boot_open)
+    qm_set_open(&menu, 1);
 
   for (int i = 0; i < MAX_BUFFERS; i++) {
     if (!ps3_rsx2d_add_framebuffer(&fb[i], width, height, i)) {
@@ -130,7 +281,15 @@ int main(s32 argc, const char *argv[])
     int scene_flip = 0, tex_flip = 0, count = 0;
     uint32_t bg = scene ? 0x20242a : 0x101824;
 
-    read_pad(&quit, &scene_flip, &tex_flip);
+    read_pad(&in);
+    quit = in.quit;
+    scene_flip = in.scene_flip;
+    tex_flip = in.tex_flip;
+
+    qm_input(&menu, in.up, in.down, in.tex_flip, in.circle, in.triangle,
+             in.l1, in.r1);
+    qm_update(&menu);
+
     if (scene_flip)
       scene = 1 - scene;
     if (tex_flip)
@@ -208,6 +367,10 @@ int main(s32 argc, const char *argv[])
       count += ncount;
     }
 #endif
+
+    /* Quick Menu last: it is the topmost layer, and the renderer sorts
+     * translucent quads after everything else regardless of this order. */
+    count = qm_draw(&menu, cmds, count, MAX_COMMANDS);
 
     ps3_rsx2d_clear(bg);
     ps3_rsx2d_draw(cmds, count);

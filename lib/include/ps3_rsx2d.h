@@ -6,15 +6,28 @@
 /* rsx2d — 2D renderer for the PS3 RSX (PSL1GHT legacy surface).
  *
  * Command-list draw API: the app fills ps3_rsx2d_cmd[] per frame and
- * ps3_rsx2d_draw() splits it into two GPU passes:
+ * ps3_rsx2d_draw() splits it into three GPU passes:
  *   - PS3_RSX2D_CMD_FILL_RECT     : solid color quads, blend off
+ *   - PS3_RSX2D_CMD_BLEND_RECT    : translucent quads, alpha from the color
+ *                                   field (0xAARRGGBB); drawn in per-alpha
+ *                                   runs through constant-color blending
  *   - PS3_RSX2D_CMD_TEXTURED_QUAD : quads sampling the sprite texture
  *                                   (single RGBA atlas), src-alpha blend
+ *
+ * NOTE: constant-color blending is used for BLEND_RECT because some emulator
+ * paths (RPCS3) ignore the fragment alpha with SRC_ALPHA factors on the
+ * display-buffer surface; NV4097_SET_BLEND_COLOR is packed 0xAARRGGBB and
+ * works in both RPCS3 and real GCM.
+ *
+ * Pass order is fixed and independent of the order of the commands in the
+ * array, so a translucent panel always lands above the opaque background and
+ * below the sprites.
  *
  * No text, no HTML, no external assets. Singleton context.
  */
 
 #define PS3_RSX2D_CMD_FILL_RECT     1u
+#define PS3_RSX2D_CMD_BLEND_RECT    3u
 #define PS3_RSX2D_CMD_TEXTURED_QUAD 2u
 
 /* Fixed-point UV encoding used by TEXTURED_QUAD (matches the old glyph
@@ -32,7 +45,7 @@ typedef struct ps3_rsx2d_cmd {
   int32_t v0;
   int32_t u1;
   int32_t v1;
-  uint32_t color; /* 0x00RRGGBB */
+  uint32_t color; /* 0x00RRGGBB for FILL_RECT, 0xAARRGGBB for BLEND_RECT */
 } ps3_rsx2d_cmd;
 
 typedef struct ps3_rsx2d_fb {

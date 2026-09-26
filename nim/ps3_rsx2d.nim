@@ -18,6 +18,7 @@ type
 const
   CmdFillRect* = 1'u32
   CmdTexQuad* = 2'u32
+  CmdBlendRect* = 3'u32
   UVScale* = 1024'u32
 
 proc initLib*(host: pointer, size: uint32): bool {.importc: "ps3_rsx2d_init", cdecl.}
@@ -40,3 +41,8 @@ proc putQuad*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
               u0, v0, u1, v1: cint, color: uint32) =
   cmds[i] = Cmd(kind: CmdTexQuad, x: x, y: y, w: w, h: h,
                 u0: u0, v0: v0, u1: u1, v1: v1, color: color)
+
+proc putBlend*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
+               argb: uint32) =
+  cmds[i] = Cmd(kind: CmdBlendRect, x: x, y: y, w: w, h: h,
+                u0: 0, v0: 0, u1: 0, v1: 0, color: argb)

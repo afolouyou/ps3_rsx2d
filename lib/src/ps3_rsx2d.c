@@ -7,16 +7,17 @@
 #include <rsx/rsx.h>
 
 #include "ps3_rsx2d.h"
-#include "ps3_rsx2d_color_vpo.h"
-#include "ps3_rsx2d_color_fpo.h"
-#include "ps3_rsx2d_tex_vpo.h"
-#include "ps3_rsx2d_tex_fpo.h"
+#include "color_vpo.h"
+#include "color_fpo.h"
+#include "tex_vpo.h"
+#include "tex_fpo.h"
 
 #define PS3_RSX2D_CB_SIZE 0x100000
 
 #define PS3_RSX2D_MAX_CMDS 8192
 #define PS3_RSX2D_MAX_VERTS (PS3_RSX2D_MAX_CMDS * 4)
 #define PS3_RSX2D_FILL_FLOATS 7
+#define PS3_RSX2D_MAX_BLEND_QUADS 8192
 #define PS3_RSX2D_MAX_TEX_QUADS 8192
 #define PS3_RSX2D_TEX_FLOATS 9
 
@@ -68,7 +69,7 @@ static rsxFragmentProgram *g_rect_fp;
 static void *g_rect_vp_ucode;
 static u32 g_rect_fp_offset;
 
-#define PS3_RSX2D_RECT_VPO_WORDS ((112u + 3u) / 4u)
+#define PS3_RSX2D_RECT_VPO_WORDS ((160u + 3u) / 4u)
 #define PS3_RSX2D_RECT_FPO_WORDS ((80u + 3u) / 4u)
 static u32 g_rect_vp_blob[PS3_RSX2D_RECT_VPO_WORDS];
 static u32 g_rect_fp_blob[PS3_RSX2D_RECT_FPO_WORDS];
@@ -77,14 +78,15 @@ static rsxProgramAttrib *g_attr_pos;
 static rsxProgramAttrib *g_attr_color;
 
 static void *g_fill_verts;
+static void *g_blend_verts;
 
 static rsxVertexProgram *g_tex_vp;
 static rsxFragmentProgram *g_tex_fp;
 static void *g_tex_vp_ucode;
 static u32 g_tex_fp_offset;
 
-#define PS3_RSX2D_TEX_VPO_WORDS ((144u + 3u) / 4u)
-#define PS3_RSX2D_TEX_FPO_WORDS ((256u + 3u) / 4u)
+#define PS3_RSX2D_TEX_VPO_WORDS ((192u + 3u) / 4u)
+#define PS3_RSX2D_TEX_FPO_WORDS ((128u + 3u) / 4u)
 static u32 g_tex_vp_blob[PS3_RSX2D_TEX_VPO_WORDS];
 static u32 g_tex_fp_blob[PS3_RSX2D_TEX_FPO_WORDS];
 
@@ -187,15 +189,28 @@ static int pipeline_init(void)
     return 0;
   }
 
+  g_blend_verts = rsxMemalign(64, PS3_RSX2D_MAX_BLEND_QUADS * 4 * PS3_RSX2D_FILL_FLOATS * sizeof(float));
+  if (g_blend_verts == NULL) {
+    rsxFree(g_tex_verts);
+    g_tex_verts = NULL;
+    rsxFree(buf);
+    rsxFree(g_fill_verts);
+    g_fill_verts = NULL;
+    return 0;
+  }
+
   return 1;
 }
 
 static void pipeline_free(void)
 {
+  if (g_blend_verts)
+    rsxFree(g_blend_verts);
   if (g_tex_verts)
     rsxFree(g_tex_verts);
   if (g_fill_verts)
     rsxFree(g_fill_verts);
+  g_blend_verts = NULL;
   g_tex_verts = NULL;
   g_fill_verts = NULL;
 }
@@ -443,7 +458,11 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
 {
   int i;
   int fill_count = 0;
+  int blend_count = 0;
   int tex_count = 0;
+  int blend_runs_n = 0;
+  u16 blend_runs[PS3_RSX2D_MAX_BLEND_QUADS];
+  u8 blend_run_a[PS3_RSX2D_MAX_BLEND_QUADS];
   u16 x = 0;
   u16 y = 0;
   u16 w = (u16)g_res_width;
@@ -465,6 +484,18 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
       emit_fill(verts + fill_count * 4 * PS3_RSX2D_FILL_FLOATS, commands[i].x,
                 commands[i].y, commands[i].w, commands[i].h, commands[i].color);
       fill_count++;
+    } else if (commands[i].kind == PS3_RSX2D_CMD_BLEND_RECT) {
+      u8 a = (u8)((commands[i].color >> 24) & 0xffu);
+      if (blend_count >= PS3_RSX2D_MAX_BLEND_QUADS)
+        continue;
+      emit_fill((float *)g_blend_verts + blend_count * 4 * PS3_RSX2D_FILL_FLOATS,
+                commands[i].x, commands[i].y, commands[i].w, commands[i].h, commands[i].color);
+      if (blend_runs_n == 0 || a != blend_run_a[blend_runs_n - 1]) {
+        blend_runs[blend_runs_n] = (u16)blend_count;
+        blend_run_a[blend_runs_n] = a;
+        blend_runs_n++;
+      }
+      blend_count++;
     } else if (commands[i].kind == PS3_RSX2D_CMD_TEXTURED_QUAD) {
       if (tex_count >= PS3_RSX2D_MAX_TEX_QUADS)
         continue;
@@ -513,6 +544,39 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
                              GCM_LOCATION_RSX);
     rsxDrawVertexArray(g_ctx, GCM_TYPE_QUADS, 0, fill_count * 4);
     rsxInvalidateVertexCache(g_ctx);
+  }
+
+  if (blend_count > 0) {
+    sync_range(g_blend_verts, (u32)blend_count * 4u * PS3_RSX2D_FILL_FLOATS * sizeof(float));
+    rsxLoadVertexProgram(g_ctx, g_rect_vp, g_rect_vp_ucode);
+    rsxLoadFragmentProgramLocation(g_ctx, g_rect_fp, g_rect_fp_offset, GCM_LOCATION_RSX);
+
+    rsxAddressToOffset(g_blend_verts, &v_offset);
+    rsxBindVertexArrayAttrib(g_ctx, g_attr_pos->index, 0, v_offset,
+                             PS3_RSX2D_FILL_FLOATS * sizeof(float), 3, GCM_VERTEX_DATA_TYPE_F32,
+                             GCM_LOCATION_RSX);
+    rsxBindVertexArrayAttrib(g_ctx, g_attr_color->index, 0, v_offset + 3 * sizeof(float),
+                             PS3_RSX2D_FILL_FLOATS * sizeof(float), 4, GCM_VERTEX_DATA_TYPE_F32,
+                             GCM_LOCATION_RSX);
+    {
+      int k;
+      for (k = 0; k < blend_runs_n; k++) {
+        int start = blend_runs[k];
+        int n_quads = ((k + 1 < blend_runs_n) ? blend_runs[k + 1] : blend_count) - start;
+        u32 ca = (u32)blend_run_a[k] << 24;
+
+        if (n_quads <= 0 || ca == 0u)
+          continue;
+        rsxSetBlendColor(g_ctx, ca, ca);
+        rsxSetBlendFunc(g_ctx, GCM_CONSTANT_ALPHA, GCM_ONE_MINUS_CONSTANT_ALPHA,
+                        GCM_CONSTANT_ALPHA, GCM_ONE_MINUS_CONSTANT_ALPHA);
+        rsxSetBlendEquation(g_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+        rsxSetBlendEnable(g_ctx, GCM_TRUE);
+        rsxDrawVertexArray(g_ctx, GCM_TYPE_QUADS, start * 4, n_quads * 4);
+        rsxInvalidateVertexCache(g_ctx);
+      }
+      rsxSetBlendEnable(g_ctx, GCM_FALSE);
+    }
   }
 
   if (tex_count > 0 && g_tex_mem != NULL && g_tex_w > 0 && g_tex_h > 0) {

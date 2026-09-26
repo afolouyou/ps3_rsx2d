@@ -9,8 +9,9 @@ project(ps3_rsx2d VERSION 0.1.0 LANGUAGES C ASM)
 #   cmake --build build
 #   ninja -C build rsx2d_sample_pkg     # or: cmake --build build --target rsx2d_sample_pkg
 #
-# Targets: rsx2d (static lib), rsx2d_sample (SELF), rsx2d_sample_pkg (NPDRM pkg),
-#          install-local (copies lib+header into $PS3DEV/ppu).
+# Targets: rsx2d (static lib), rsx2d_quickmenu (UI layer),
+#          rsx2d_sample (SELF), rsx2d_sample_pkg (NPDRM pkg),
+#          install-local (copies lib+headers into $PS3DEV/ppu).
 
 option(RSX2D_NIM "Build the Nim sample (requires nim(1) on PATH)" ON)
 
@@ -41,8 +42,16 @@ add_custom_target(install-local
   COMMAND ${CMAKE_COMMAND} -E copy
           $<TARGET_FILE:rsx2d> ${PS3DEV}/ppu/lib/libps3_rsx2d.a
   COMMAND ${CMAKE_COMMAND} -E copy
+          $<TARGET_FILE:rsx2d_quickmenu> ${PS3DEV}/ppu/lib/libps3_rsx2d_quickmenu.a
+  COMMAND ${CMAKE_COMMAND} -E copy
           ${CMAKE_CURRENT_SOURCE_DIR}/lib/include/ps3_rsx2d.h
           ${PS3DEV}/ppu/include/ps3_rsx2d.h
-  COMMENT "Install libps3_rsx2d.a + ps3_rsx2d.h into ${PS3DEV}"
-  DEPENDS rsx2d
+  COMMAND ${CMAKE_COMMAND} -E copy
+          ${CMAKE_CURRENT_SOURCE_DIR}/lib/quickmenu/quickmenu.h
+          ${PS3DEV}/ppu/include/quickmenu.h
+  COMMAND ${CMAKE_COMMAND} -E copy
+          ${CMAKE_CURRENT_SOURCE_DIR}/lib/quickmenu/font5x7.h
+          ${PS3DEV}/ppu/include/font5x7.h
+  COMMENT "Install rsx2d + quickmenu libs and headers into ${PS3DEV}"
+  DEPENDS rsx2d rsx2d_quickmenu
   VERBATIM)
