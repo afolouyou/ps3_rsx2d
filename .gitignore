@@ -1,0 +1,7 @@
+build/
+artifacts-pretoolchain-*/
+*.o
+*.elf
+*.self
+*.pkg
+*.fake.self

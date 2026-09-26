@@ -1,0 +1,29 @@
+## Nim-side frame builder linked into the C sample (see sample/main.c:
+## called under #ifdef RSX2D_NIM). Proves the lib is usable from Nim with
+## no runtime/GC and no main loop of its own.
+
+import ./ps3_rsx2d
+
+proc putRect(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint, color: uint32) =
+  cmds[i] = Cmd(kind: CmdFillRect, x: x, y: y, w: w, h: h,
+                u0: 0, v0: 0, u1: 0, v1: 0, color: color)
+
+proc putQuad(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
+             u0, v0, u1, v1: cint, color: uint32) =
+  cmds[i] = Cmd(kind: CmdTexQuad, x: x, y: y, w: w, h: h,
+                u0: u0, v0: v0, u1: u1, v1: v1, color: color)
+
+proc rsx2d_nim_frame*(cmds: ptr Cmd, max_cmds: cint): cint {.exportc.} =
+  var i = 0
+  if max_cmds < 2:
+    return 0
+  let arr = cast[ptr UncheckedArray[Cmd]](cmds)
+  putRect(arr, i, 160.cint, 380.cint, 180.cint, 96.cint, 0x007a3050'u32)
+  inc i
+  putQuad(arr, i, 520.cint, 380.cint, 128.cint, 128.cint,
+          0.cint, 0.cint, 512.cint, 512.cint, 0xffffff'u32)
+  inc i
+  result = i.cint
+
+proc rsx2d_nim_tag*(): cstring {.exportc.} =
+  "nim 2.2.10 live"

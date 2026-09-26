@@ -1,0 +1,42 @@
+## Low-level bindings for libps3_rsx2d (see lib/include/ps3_rsx2d.h).
+##
+## Compile contract (matches the C side):
+##   --os:standalone --cpu:powerpc64 --mm:none --noMain:on
+
+type
+  Fb* {.bycopy.} = object            ## opaque framebuffer slot (ps3_rsx2d_fb)
+    address*: pointer
+    width*, height*: uint16
+    depth*, id*: uint8
+    depth_pitch*, depth_size*: uint32
+
+  Cmd* {.bycopy.} = object           ## command slot (ps3_rsx2d_cmd)
+    kind*: uint32
+    x*, y*, w*, h*, u0*, v0*, u1*, v1*: cint
+    color*: uint32
+
+const
+  CmdFillRect* = 1'u32
+  CmdTexQuad* = 2'u32
+  UVScale* = 1024'u32
+
+proc initLib*(host: pointer, size: uint32): bool {.importc: "ps3_rsx2d_init", cdecl.}
+proc shutdownLib*() {.importc: "ps3_rsx2d_shutdown", cdecl.}
+proc getResolution*(w: ptr uint16, h: ptr uint16): bool {.importc: "ps3_rsx2d_get_resolution", cdecl.}
+proc addFramebuffer*(fb: ptr Fb, w: uint16, h: uint16, id: cint): bool {.importc: "ps3_rsx2d_add_framebuffer", cdecl.}
+proc bindFramebuffer*(fb: ptr Fb) {.importc: "ps3_rsx2d_bind_framebuffer", cdecl.}
+proc clear*(color: uint32) {.importc: "ps3_rsx2d_clear", cdecl.}
+proc draw*(cmds: ptr Cmd, count: cint) {.importc: "ps3_rsx2d_draw", cdecl.}
+proc flip*(id: cint) {.importc: "ps3_rsx2d_flip", cdecl.}
+proc waitFlip*() {.importc: "ps3_rsx2d_wait_flip", cdecl.}
+proc setTexture*(w: cint, h: cint, rgba: pointer) {.importc: "ps3_rsx2d_set_texture", cdecl.}
+proc clearTexture*() {.importc: "ps3_rsx2d_clear_texture", cdecl.}
+
+proc putRect*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint, color: uint32) =
+  cmds[i] = Cmd(kind: CmdFillRect, x: x, y: y, w: w, h: h,
+                u0: 0, v0: 0, u1: 0, v1: 0, color: color)
+
+proc putQuad*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
+              u0, v0, u1, v1: cint, color: uint32) =
+  cmds[i] = Cmd(kind: CmdTexQuad, x: x, y: y, w: w, h: h,
+                u0: u0, v0: v0, u1: u1, v1: v1, color: color)
