@@ -1,4 +1,4 @@
-add_library(rsx2d STATIC src/ps3_rsx2d.c)
+add_library(rsx2d STATIC src/ps3_rsx2d.c src/ps3_rsx2d_ui.c)
 set_target_properties(rsx2d PROPERTIES OUTPUT_NAME ps3_rsx2d)
 
 target_include_directories(rsx2d

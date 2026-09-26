@@ -6,13 +6,13 @@
  * the renderer's translucent pass and composites over whatever the host has
  * already drawn, in one ordering that does not depend on command order.
  *
- * The menu is resolution-independent: all metrics are multiples of a single
- * scale unit derived from the framebuffer height, so 720p and 1080p use the
- * same code path. Text is drawn from a baked 5x10 bitmap font, which is crisp
- * at integer scale and needs no texture or shader support.
+ * Layout metrics are multiples of the UI unit returned by
+ * ps3_rsx2d_ui_scale_for_height(res_h), so 720p and 1080p use the same code
+ * path and stay proportionally identical. Text is drawn with the library's
+ * baked bitmap font (ps3_rsx2d_ui_text) — no texture or shader support.
  *
  * Typical budget: a fully open menu costs well under 3000 commands, mostly
- * text, against the renderer's 8192 cap. See qm_draw_text for the exact cost.
+ * text, against the renderer's 8192 cap.
  */
 #ifndef RSX2D_QUICKMENU_H
 #define RSX2D_QUICKMENU_H
@@ -57,24 +57,6 @@ typedef struct quickmenu {
   int activated;   /* index of the item chosen this frame, else -1 */
   int nav_moved;   /* 1 if the selection changed this frame */
 } quickmenu;
-
-/* Baked 5x10 bitmap font metrics, in unscaled pixels. */
-#define QM_FONT_W 7
-#define QM_FONT_H 10
-#define QM_FONT_ADVANCE 7
-#define QM_FONT_LINE_H 11
-
-/* Text width/height of `s` rendered at `scale`, excluding any trailing gap. */
-int qm_text_width(const char *s, int scale);
-int qm_text_height(int scale);
-
-/* Append `s` to the command list as opaque (`argb` alpha is honoured) quads.
- * Each glyph column is merged into one quad per vertical run of set pixels,
- * so cost is roughly 2..4 quads per glyph column, not per pixel.
- * Returns the new command count, clamped to `max` -- text is silently
- * truncated rather than overflowing the array. */
-int qm_draw_text(ps3_rsx2d_cmd *cmds, int count, int max,
-                 int x, int y, const char *s, int scale, uint32_t argb);
 
 void qm_init(quickmenu *m, const qm_item *items, int count,
              uint32_t res_w, uint32_t res_h);

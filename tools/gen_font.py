@@ -16,7 +16,7 @@ Runs on the build host, not the guest: the PS3 Cg Toolkit is unavailable on
 Linux, so the raster is baked once and committed. Re-run only when the size,
 weight or charset changes:
 
-    python3 tools/gen_font.py lib/include/font5x7.h
+    python3 tools/gen_font.py lib/src/ps3_rsx2d_font.h
 """
 import os
 import subprocess
@@ -105,7 +105,7 @@ def bake():
 
 
 def main():
-    dst = sys.argv[1] if len(sys.argv) > 1 else "font5x7.h"
+    dst = sys.argv[1] if len(sys.argv) > 1 else "lib/src/ps3_rsx2d_font.h"
     cell_w, cell_h, glyphs = bake()
 
     blank = [CHARS[i] for i in range(len(glyphs)) if not any(glyphs[i])]
@@ -120,26 +120,26 @@ def main():
         f" * 16-bit because a {cell_h}-row column does not fit in a byte.\n"
         f" * AdwaitaMono-Bold @ {POINTSIZE}pt baked on the build host.\n"
         " */\n",
-        "#ifndef RSX2D_FONT5X7_H",
-        "#define RSX2D_FONT5X7_H",
+        "#ifndef PS3_RSX2D_FONT_H",
+        "#define PS3_RSX2D_FONT_H",
         "",
         "#include <stdint.h>",
         "",
-        f"#define FONT5X7_FIRST   0x{FIRST:02x}",
-        f"#define FONT5X7_LAST    0x{LAST:02x}",
-        f"#define FONT5X7_COUNT   {len(glyphs)}",
-        f"#define FONT5X7_CELL_W  {cell_w}",
-        f"#define FONT5X7_CELL_H  {cell_h}",
-        f"#define FONT5X7_ADVANCE {cell_w}",
-        f"#define FONT5X7_LINE_H  {cell_h + 1}",
+        f"#define RSX2D_FONT_FIRST   0x{FIRST:02x}",
+        f"#define RSX2D_FONT_LAST    0x{LAST:02x}",
+        f"#define RSX2D_FONT_COUNT   {len(glyphs)}",
+        f"#define RSX2D_FONT_CELL_W  {cell_w}",
+        f"#define RSX2D_FONT_CELL_H  {cell_h}",
+        f"#define RSX2D_FONT_ADVANCE {cell_w}",
+        f"#define RSX2D_FONT_LINE_H  {cell_h + 1}",
         "",
-        f"static const uint16_t font5x7[FONT5X7_COUNT][FONT5X7_CELL_W] = {{",
+        f"static const uint16_t rsx2d_font5x7[RSX2D_FONT_COUNT][RSX2D_FONT_CELL_W] = {{",
     ]
     for ch, cols in zip(CHARS, glyphs):
         label = ch.replace("\\", "\\\\").replace("'", "\\'")
         row = ", ".join(f"0x{v:04x}" for v in cols)
         lines.append(f"  {{{row}}}, /* {label} */")
-    lines += ["};", "", "#endif /* RSX2D_FONT5X7_H */", ""]
+    lines += ["};", "", "#endif /* PS3_RSX2D_FONT_H */", ""]
 
     with open(dst, "w") as fh:
         fh.write("\n".join(lines))

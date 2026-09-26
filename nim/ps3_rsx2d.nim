@@ -46,3 +46,13 @@ proc putBlend*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
                argb: uint32) =
   cmds[i] = Cmd(kind: CmdBlendRect, x: x, y: y, w: w, h: h,
                 u0: 0, v0: 0, u1: 0, v1: 0, color: argb)
+
+proc uiScaleForHeight*(res_h: uint32): cint {.importc: "ps3_rsx2d_ui_scale_for_height", cdecl.}
+proc uiFill*(cmds: ptr Cmd, i, max: cint, x, y, w, h: cint, rgb: uint32): cint
+  {.importc: "ps3_rsx2d_ui_fill", cdecl.}
+proc uiBlend*(cmds: ptr Cmd, i, max: cint, x, y, w, h: cint, argb: uint32): cint
+  {.importc: "ps3_rsx2d_ui_blend", cdecl.}
+proc uiTextWidth*(s: cstring, scale: cint): cint {.importc: "ps3_rsx2d_ui_text_width", cdecl.}
+proc uiTextHeight*(scale: cint): cint {.importc: "ps3_rsx2d_ui_text_height", cdecl.}
+proc uiText*(cmds: ptr Cmd, i, max: cint, x, y: cint, s: cstring, scale: cint,
+             argb: uint32): cint {.importc: "ps3_rsx2d_ui_text", cdecl.}

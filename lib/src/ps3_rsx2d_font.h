@@ -6,20 +6,20 @@
  * AdwaitaMono-Bold @ 10pt baked on the build host.
  */
 
-#ifndef RSX2D_FONT5X7_H
-#define RSX2D_FONT5X7_H
+#ifndef PS3_RSX2D_FONT_H
+#define PS3_RSX2D_FONT_H
 
 #include <stdint.h>
 
-#define FONT5X7_FIRST   0x20
-#define FONT5X7_LAST    0x7e
-#define FONT5X7_COUNT   95
-#define FONT5X7_CELL_W  7
-#define FONT5X7_CELL_H  10
-#define FONT5X7_ADVANCE 7
-#define FONT5X7_LINE_H  11
+#define RSX2D_FONT_FIRST   0x20
+#define RSX2D_FONT_LAST    0x7e
+#define RSX2D_FONT_COUNT   95
+#define RSX2D_FONT_CELL_W  7
+#define RSX2D_FONT_CELL_H  10
+#define RSX2D_FONT_ADVANCE 7
+#define RSX2D_FONT_LINE_H  11
 
-static const uint16_t font5x7[FONT5X7_COUNT][FONT5X7_CELL_W] = {
+static const uint16_t rsx2d_font5x7[RSX2D_FONT_COUNT][RSX2D_FONT_CELL_W] = {
   {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000}, /*   */
   {0x004f, 0x004f, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000}, /* ! */
   {0x0007, 0x0000, 0x0000, 0x0007, 0x0000, 0x0000, 0x0000}, /* " */
@@ -117,4 +117,4 @@ static const uint16_t font5x7[FONT5X7_COUNT][FONT5X7_CELL_W] = {
   {0x0003, 0x0001, 0x0002, 0x0003, 0x0000, 0x0000, 0x0000}, /* ~ */
 };
 
-#endif /* RSX2D_FONT5X7_H */
+#endif /* PS3_RSX2D_FONT_H */

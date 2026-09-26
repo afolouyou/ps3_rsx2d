@@ -14,8 +14,7 @@ target_include_directories(rsx2d_quickmenu
 
 target_link_libraries(rsx2d_quickmenu PUBLIC rsx2d rt)
 
-# The baked font is a generated artifact but is committed, so it must be
-# installed alongside the header or consumers cannot build.
+# The baked font is a generated artifact but is committed and lives inside the
+# renderer's src (ps3_rsx2d_ui.c uses it); only the menu header is installed.
 set(rsx2d_quickmenu_HEADERS
-  quickmenu.h
-  font5x7.h)
+  quickmenu.h)

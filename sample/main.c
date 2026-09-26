@@ -1,9 +1,10 @@
 /* rsx2d sample — exercises the full lib path:
  *   init -> 2 display buffers -> textured sprite + colored quads -> flip
- * plus the Quick Menu layer, opened with L1.
- *   pad: LEFT/RIGHT switch scene, CROSS toggles texture, START quits.
- *        L1 toggles the Quick Menu; inside it UP/DOWN navigate,
- *        CROSS activates, CIRCLE/TRIANGLE close.
+ * plus the Quick Menu layer, opened with L1/R1.
+ *   pad: LEFT/RIGHT switch scene, START quits. L1/R1 toggle the Quick Menu;
+ *        inside it UP/DOWN navigate (hold to scroll), CROSS activates,
+ *        CIRCLE/TRIANGLE close. With the menu closed, CROSS becomes the
+ *        sample's texture toggle.
  */
 #include <stdio.h>
 #include <string.h>
@@ -15,6 +16,7 @@
 #include <io/pad.h>
 
 #include "ps3_rsx2d.h"
+#include "ps3_rsx2d_ui.h"
 #include "quickmenu.h"
 
 #define MAX_BUFFERS 2
@@ -30,16 +32,18 @@ extern int rsx2d_nim_frame(ps3_rsx2d_cmd *cmds, int max_cmds);
 extern const char *rsx2d_nim_tag(void);
 #endif
 
-/* Rising-edge pad state for one frame. */
+/* Rising-edge pad state for one frame. up/down are *held* state (the menu
+ * runs its own auto-repeat); everything else is edge-triggered. */
 typedef struct {
   int quit;
   int scene_flip;
-  int tex_flip;
+  int cross;
   int up, down, circle, triangle, l1, r1;
 } pad_input;
 
-/* Poll the first active pad and latch every button on its rising edge, so
- * holding a direction cannot make the sample flip scenes every frame. */
+/* Poll the first active pad. Buttons are latched on their rising edge so
+ * holding them cannot repeat, except up/down which stay held so the Quick
+ * Menu can scroll continuously while a direction is pressed. */
 static void read_pad(pad_input *in)
 {
   static padData prev;
@@ -60,9 +64,9 @@ static void read_pad(pad_input *in)
 
     in->quit = data.BTN_START;
     in->scene_flip = (data.BTN_LEFT || data.BTN_RIGHT) && !(prev.BTN_LEFT || prev.BTN_RIGHT);
-    in->tex_flip = data.BTN_CROSS && !prev.BTN_CROSS;
-    in->up = data.BTN_UP && !prev.BTN_UP;
-    in->down = data.BTN_DOWN && !prev.BTN_DOWN;
+    in->cross = data.BTN_CROSS && !prev.BTN_CROSS;
+    in->up = data.BTN_UP; /* held: qm_input applies its own auto-repeat */
+    in->down = data.BTN_DOWN;
     in->circle = data.BTN_CIRCLE && !prev.BTN_CIRCLE;
     in->triangle = data.BTN_TRIANGLE && !prev.BTN_TRIANGLE;
     in->l1 = data.BTN_L1 && !prev.BTN_L1;
@@ -278,22 +282,26 @@ int main(s32 argc, const char *argv[])
   ps3_rsx2d_flip(MAX_BUFFERS - 1);
 
   while (!quit) {
-    int scene_flip = 0, tex_flip = 0, count = 0;
+    int scene_flip = 0, count = 0;
     uint32_t bg = scene ? 0x20242a : 0x101824;
 
     read_pad(&in);
     quit = in.quit;
     scene_flip = in.scene_flip;
-    tex_flip = in.tex_flip;
 
-    qm_input(&menu, in.up, in.down, in.tex_flip, in.circle, in.triangle,
+    qm_input(&menu, in.up, in.down, in.cross, in.circle, in.triangle,
              in.l1, in.r1);
     qm_update(&menu);
 
+    /* CROSS activates the selected item while the menu is open; when the menu
+     * is closed it doubles as the sample's texture toggle. The menu owns one
+     * edge per button, so a CROSS consumed by the menu must not also flip
+     * tex_on underneath it. */
+    if (in.cross && !qm_is_open(&menu))
+      tex_on = 1 - tex_on;
+
     if (scene_flip)
       scene = 1 - scene;
-    if (tex_flip)
-      tex_on = 1 - tex_on;
 
     ps3_rsx2d_wait_flip();
     ps3_rsx2d_bind_framebuffer(&fb[current]);
@@ -371,6 +379,18 @@ int main(s32 argc, const char *argv[])
     /* Quick Menu last: it is the topmost layer, and the renderer sorts
      * translucent quads after everything else regardless of this order. */
     count = qm_draw(&menu, cmds, count, MAX_COMMANDS);
+
+    /* Public UI layer demo: a scene label drawn straight through the library
+     * helpers (the Quick Menu renders its own text with the very same call),
+     * proving an external app can lay down primitives+text without the menu. */
+    {
+      int us = ps3_rsx2d_ui_scale_for_height((uint32_t)height);
+      int lw = ps3_rsx2d_ui_text_width("rsx2d sample - L1/R1: Quick Menu", us);
+      count = ps3_rsx2d_ui_text(cmds, count, MAX_COMMANDS,
+                                (int)width - 92 - lw, 14,
+                                "rsx2d sample - L1/R1: Quick Menu", us,
+                                0xe0ffffffu);
+    }
 
     ps3_rsx2d_clear(bg);
     ps3_rsx2d_draw(cmds, count);

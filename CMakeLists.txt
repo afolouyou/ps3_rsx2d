@@ -47,11 +47,11 @@ add_custom_target(install-local
           ${CMAKE_CURRENT_SOURCE_DIR}/lib/include/ps3_rsx2d.h
           ${PS3DEV}/ppu/include/ps3_rsx2d.h
   COMMAND ${CMAKE_COMMAND} -E copy
+          ${CMAKE_CURRENT_SOURCE_DIR}/lib/include/ps3_rsx2d_ui.h
+          ${PS3DEV}/ppu/include/ps3_rsx2d_ui.h
+  COMMAND ${CMAKE_COMMAND} -E copy
           ${CMAKE_CURRENT_SOURCE_DIR}/lib/quickmenu/quickmenu.h
           ${PS3DEV}/ppu/include/quickmenu.h
-  COMMAND ${CMAKE_COMMAND} -E copy
-          ${CMAKE_CURRENT_SOURCE_DIR}/lib/quickmenu/font5x7.h
-          ${PS3DEV}/ppu/include/font5x7.h
   COMMENT "Install rsx2d + quickmenu libs and headers into ${PS3DEV}"
   DEPENDS rsx2d rsx2d_quickmenu
   VERBATIM)

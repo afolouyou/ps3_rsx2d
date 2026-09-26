@@ -2,7 +2,7 @@
 #include <string.h>
 #include <sys/time.h>
 
-#include "font5x7.h"
+#include "ps3_rsx2d_ui.h"
 #include "quickmenu.h"
 
 /* PS4-ish palette. Alpha is in the top byte because the menu draws through
@@ -32,103 +32,8 @@ static uint64_t now_ms(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Text                                                                */
-/* ------------------------------------------------------------------ */
-
-static const uint16_t *glyph_for(unsigned char c)
-{
-  if (c < FONT5X7_FIRST || c > FONT5X7_LAST)
-    return font5x7['?' - FONT5X7_FIRST];
-  return font5x7[c - FONT5X7_FIRST];
-}
-
-int qm_text_width(const char *s, int scale)
-{
-  int n = 0;
-  if (scale < 1)
-    scale = 1;
-  for (; s && *s; s++)
-    n++;
-  if (n == 0)
-    return 0;
-  /* no trailing inter-glyph gap on the last cell */
-  return (n * QM_FONT_ADVANCE - 1) * scale;
-}
-
-int qm_text_height(int scale)
-{
-  return (scale < 1 ? 1 : scale) * QM_FONT_H;
-}
-
-static int push_rect(ps3_rsx2d_cmd *cmds, int count, int max,
-                     int x, int y, int w, int h, uint32_t argb)
-{
-  if (count >= max || w <= 0 || h <= 0)
-    return count;
-  cmds[count].kind = PS3_RSX2D_CMD_BLEND_RECT;
-  cmds[count].x = x;
-  cmds[count].y = y;
-  cmds[count].w = w;
-  cmds[count].h = h;
-  cmds[count].u0 = cmds[count].v0 = cmds[count].u1 = cmds[count].v1 = 0;
-  cmds[count].color = argb;
-  return count + 1;
-}
-
-int qm_draw_text(ps3_rsx2d_cmd *cmds, int count, int max,
-                 int x, int y, const char *s, int scale, uint32_t argb)
-{
-  int pen = x;
-
-  if (scale < 1)
-    scale = 1;
-  if (count >= max)
-    return count;
-
-  for (; s && *s; s++) {
-    const uint16_t *g = glyph_for((unsigned char)*s);
-    int c;
-
-    for (c = 0; c < QM_FONT_W; c++) {
-      uint16_t bits = g[c];
-      int r = 0;
-
-      /* one quad per vertical run of lit pixels in this column */
-      while (r < QM_FONT_H) {
-        int start;
-        if (!(bits & (1u << r))) {
-          r++;
-          continue;
-        }
-        start = r;
-        while (r < QM_FONT_H && (bits & (1u << r)))
-          r++;
-        count = push_rect(cmds, count, max, pen + c * scale, y + start * scale,
-                          scale, (r - start) * scale, argb);
-        if (count >= max)
-          return count;
-      }
-    }
-    pen += QM_FONT_ADVANCE * scale;
-  }
-  return count;
-}
-
-/* ------------------------------------------------------------------ */
 /* Layout                                                              */
 /* ------------------------------------------------------------------ */
-
-/* One integer unit drives every metric, so the panel keeps its proportions
- * across resolutions instead of drifting. */
-static int unit_for(uint32_t res_h)
-{
-  int u = (int)(res_h / 360u);
-  if (u < 1)
-    u = 1;
-  if (u > 4)
-    u = 4;
-  return u;
-}
 
 typedef struct qm_metrics {
   int u;
@@ -143,7 +48,7 @@ typedef struct qm_metrics {
 
 static void metrics_for(const quickmenu *m, qm_metrics *o)
 {
-  o->u = unit_for(m->res_h);
+  o->u = ps3_rsx2d_ui_scale_for_height(m->res_h);
   o->text_scale = o->u;
   o->panel_w = 175 * o->u;
   o->pad = 20 * o->u;
@@ -335,25 +240,25 @@ int qm_draw(quickmenu *m, ps3_rsx2d_cmd *cmds, int count, int max)
   panel_col = fade(QM_COL_PANEL, e);
 
   /* panel body */
-  count = push_rect(cmds, count, max, panel_x, 0, mz.panel_w, (int)m->res_h, panel_col);
+  count = ps3_rsx2d_ui_blend(cmds, count, max, panel_x, 0, mz.panel_w, (int)m->res_h, panel_col);
   if (count >= max)
     return count;
 
   /* bright edge on the panel's trailing side, which reads as the PS4 look */
-  count = push_rect(cmds, count, max, panel_x + mz.panel_w - mz.u,
-                    0, mz.u, (int)m->res_h, fade(QM_COL_HIGHLIGHT, e / 2));
+  count = ps3_rsx2d_ui_blend(cmds, count, max, panel_x + mz.panel_w - mz.u,
+                            0, mz.u, (int)m->res_h, fade(QM_COL_HIGHLIGHT, e / 2));
   if (count >= max)
     return count;
 
   y = mz.top;
-  count = qm_draw_text(cmds, count, max, panel_x + mz.pad, y, QM_HEADER,
-                       mz.text_scale, fade(QM_COL_HEADER, e));
+  count = ps3_rsx2d_ui_text(cmds, count, max, panel_x + mz.pad, y, QM_HEADER,
+                           mz.text_scale, fade(QM_COL_HEADER, e));
   if (count >= max)
     return count;
 
   y += mz.header_h;
-  count = push_rect(cmds, count, max, panel_x + mz.pad, y,
-                    mz.panel_w - 2 * mz.pad, mz.u, fade(QM_COL_RULE, e));
+  count = ps3_rsx2d_ui_blend(cmds, count, max, panel_x + mz.pad, y,
+                            mz.panel_w - 2 * mz.pad, mz.u, fade(QM_COL_RULE, e));
   if (count >= max)
     return count;
 
@@ -362,8 +267,8 @@ int qm_draw(quickmenu *m, ps3_rsx2d_cmd *cmds, int count, int max)
     int sel = (i == m->selected);
 
     if (sel) {
-      count = push_rect(cmds, count, max, panel_x + mz.u, y,
-                        mz.panel_w - 2 * mz.u, mz.item_h, fade(QM_COL_HIGHLIGHT, e));
+      count = ps3_rsx2d_ui_blend(cmds, count, max, panel_x + mz.u, y,
+                                mz.panel_w - 2 * mz.u, mz.item_h, fade(QM_COL_HIGHLIGHT, e));
       if (count >= max)
         return count;
     }
@@ -375,9 +280,9 @@ int qm_draw(quickmenu *m, ps3_rsx2d_cmd *cmds, int count, int max)
     else
       item_col = fade(QM_COL_ITEM, e);
 
-    count = qm_draw_text(cmds, count, max, panel_x + mz.pad + mz.u,
-                         y + (mz.item_h - qm_text_height(mz.text_scale)) / 2,
-                         m->items[i].name, mz.text_scale, item_col);
+    count = ps3_rsx2d_ui_text(cmds, count, max, panel_x + mz.pad + mz.u,
+                                 y + (mz.item_h - ps3_rsx2d_ui_text_height(mz.text_scale)) / 2,
+                                 m->items[i].name, mz.text_scale, item_col);
     if (count >= max)
       return count;
 
@@ -386,8 +291,8 @@ int qm_draw(quickmenu *m, ps3_rsx2d_cmd *cmds, int count, int max)
 
   /* footer hint, pinned near the bottom of the panel */
   if (y + mz.item_h < (int)m->res_h) {
-    int fy = (int)m->res_h - mz.pad - qm_text_height(mz.text_scale);
-    count = qm_draw_text(cmds, count, max, panel_x + mz.pad, fy,
+    int fy = (int)m->res_h - mz.pad - ps3_rsx2d_ui_text_height(mz.text_scale);
+    count = ps3_rsx2d_ui_text(cmds, count, max, panel_x + mz.pad, fy,
                          "L1 open  X select  O close",
                          mz.u < 2 ? 1 : mz.u - 1, fade(QM_COL_HINT, e));
   }

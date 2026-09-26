@@ -99,6 +99,18 @@ checkerboard (`#109AC4` / `#115704`) from `make_checker`.
   `GCM_CONSTANT_ALPHA`/`GCM_ONE_MINUS_CONSTANT_ALPHA` keyed on the register
   alpha; each run of quads sharing an alpha byte is its own draw call. This is
   also valid GCM code for real hardware.
+- **The UI layer is `ps3_rsx2d_ui.c` (header `ps3_rsx2d_ui.h`).** It produces
+  commands only — no GPU state, no context. `ui_fill` / `ui_blend` push one
+  quad (clamped to `max`, returning the new count); `ui_text[_width|_height]`
+  render the baked monochrome bitmap font in `lib/src/ps3_rsx2d_font.h`
+  (column-major `uint16_t` cells, bit N = row N, one quad per vertical run).
+  Every text/label on screen — the sample's scene label and the Quick Menu's
+  items — goes through this one path, so a font tweak touches one file.
+- **One UI unit per 360px of frame height:** `ps3_rsx2d_ui_scale_for_height`
+  returns 720p→2, 1080p→3 (clamped 1..4). Menus built in units (see
+  `qm_metrics`) keep identical proportions across resolutions. Text scales by
+  exact integers so it stays crisp; it always composites as `BLEND_RECT`,
+  so its alpha byte is per-command and blends correctly everywhere.
 - **Real caps:** `PS3_RSX2D_MAX_CMDS 8192`, `MAX_VERTS = 8192*4`,
   `MAX_TEX_QUADS 8192`. Framebuffers are **caller-owned with no library cap** —
   `ps3_rsx2d_add_framebuffer()` just `rsxMemalign`s and calls
@@ -119,7 +131,8 @@ checkerboard (`#109AC4` / `#115704`) from `make_checker`.
   gcc. No Nim runtime ships in the ELF.
 - Cross-boundary entrypoints are `{.exportc.}`: `rsx2d_nim_frame`,
   `rsx2d_nim_tag` (`nim/sample.nim`). `lib/include/ps3_rsx2d.h` is the single
-  source of truth for both languages.
+  source of truth for both languages; `nim/ps3_rsx2d.nim` also mirrors the UI
+  layer (`uiScaleForHeight`, `uiFill/Blend/Text`) for Nim-side consumers.
 - `nim/panicoverride.nim` is mandatory — `system.nim` needs it under
   `--os:standalone`. Every Nim consumer must ship it.
 - Generated C and the nimcache live in `build/sample/nimcache`; both are ignored.
@@ -142,10 +155,13 @@ for rect_vp/rect_fp/tex_vp/tex_fp.
 ## Sample input
 
 `read_pad()` in `sample/main.c` — **L1/R1** opens/closes the Quick Menu (which
-**defaults to open at boot**), **UP/DOWN** moves the selected item, **CROSS**
-activates an item (and doubles as the scene texture toggle), **CIRCLE/TRIANGLE**
-close, **START** quits. All edge-detected against a `static prev_*` triple.
-`ioPadInit(7)` once, before the loop. The library itself never touches input.
+**defaults to open at boot**), **UP/DOWN** moves the selected item and are passed
+as *held* state so the menu's own auto-repeat (400ms delay / 90ms rate) scrolls
+continuously; **CROSS** activates the selected item while the menu is open and
+doubles as the sample's texture toggle only when the menu is closed; **CIRCLE /
+TRIANGLE** close, **START** quits. All other buttons are edge-detected against a
+`static prev_*` triple. `ioPadInit(7)` once, before the loop. The library never
+touches input.
 
 ## Working order for the Quick Menu
 
