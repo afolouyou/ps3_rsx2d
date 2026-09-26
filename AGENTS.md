@@ -163,6 +163,32 @@ TRIANGLE** close, **START** quits. All other buttons are edge-detected against a
 `static prev_*` triple. `ioPadInit(7)` once, before the loop. The library never
 touches input.
 
+## Sample sysutil (XMB / PS button)
+
+`sample/main.c` registers `sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0,
+on_sysutil_event, NULL)` (socket `sysutil` is already in the toolchain; the
+toolchain headers use the **PSL1GHT names** `SYSUTIL_MENU_OPEN/CLOSE`,
+`SYSUTIL_DRAW_BEGIN/END`, `SYSUTIL_EXIT_GAME` — PS3DK uses the reference names
+`CELL_SYSUTIL_*`, same values). Rules:
+
+- **`sysUtilCheckCallback()` must run every frame**. The callback only flips
+  `volatile` flags; it must never touch RSX, draw, or allocate (the XMB owns the
+  system while events are delivered).
+- Track both `SYSUTIL_MENU_OPEN/CLOSE` **and** `SYSUTIL_DRAW_BEGIN/END`
+  (`xmb_active = menu_open || drawing`) — the overlay can be partially up before
+  MENU_OPEN alone. While active, all local pad input is ignored.
+- On open the Quick Menu is pinned open (its prior state saved as
+  `menu_was_open`), on close it is restored — no bleeding between local and
+  system menu.
+- RPCS3 delivers these events when the **PS button is pressed** (gamepad
+  binding); a keyboard key cannot be injected via `xdotool` (see Safety gates) —
+  testing needs a connected controller. `EXIT_GAME` ends the loop and runs the
+  normal teardown (including `sysUtilUnregisterCallback`).
+- **Validated 2026-09-26**: Stadia controller mapped in RPCS3, PS button opens
+  the XMB; the sample's label flips to `XMB open` while it is up and back to
+  `XMB idle events=N` on close (N=42 in the reference run) — RPCS3 opens its own
+  XMB overlay simultaneously; input gating + menu restore behaved as intended.
+
 ## Working order for the Quick Menu
 
 Do not jump to the commercial-game overlay. Each tier must boot and be verified
@@ -170,7 +196,8 @@ first; the renderer work is reusable across all of them.
 
 1. Quick Menu in-process on this sample (own `ps3_rsx2d` context, pad-driven).
 2. Extend the library for real UI: alpha rect, a text backend, 720p/1080p scale.
-3. `cellSysutil` `SYSTEM_MENU_OPEN/CLOSE` so the menu tracks the XMB.
+3. `cellSysutil` `SYSTEM_MENU_OPEN/CLOSE` so the menu tracks the XMB. **Done in
+   the sample** (`sysUtilRegisterCallback` + per-frame `sysUtilCheckCallback`).
 4. Loadable Lv-2 `.prx`/`.sprx` module driven by a cooperating host.
 5. VSH/XMB plugin — needs a different SDK; PSL1GHT has no VSH headers.
 6. Commercial-game overlay — injection/hooks, and no library support exists here.

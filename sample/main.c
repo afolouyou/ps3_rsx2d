@@ -5,6 +5,10 @@
  *        inside it UP/DOWN navigate (hold to scroll), CROSS activates,
  *        CIRCLE/TRIANGLE close. With the menu closed, CROSS becomes the
  *        sample's texture toggle.
+ *   sysutil: registers a callback so the open/close of the XMB system menu
+ *        (PS button) reaches the sample. While the XMB overlay is up local
+ *        input is ignored and the Quick Menu is shown in its last state;
+ *        when it closes the menu is restored to how it was before.
  */
 #include <stdio.h>
 #include <string.h>
@@ -14,6 +18,7 @@
 #include <sys/time.h>
 
 #include <io/pad.h>
+#include <sysutil/sysutil.h>
 
 #include "ps3_rsx2d.h"
 #include "ps3_rsx2d_ui.h"
@@ -79,6 +84,42 @@ static void read_pad(pad_input *in)
   /* No connected pad: drop the latches so a button held while the pad is
    * unplugged (or replugged) does not fire a spurious edge. */
   memset(&prev, 0, sizeof(prev));
+}
+
+/* Sysutil (XMB) event state. Written only from the callback (slot 0), read
+ * once per frame after sysUtilCheckCallback. The callback must stay minimal:
+ * no RSX calls, no drawing, no allocation — the XMB overlay owns the system
+ * while these events are being delivered. */
+static volatile int g_sys_exit;
+static volatile int g_sys_menu_open;
+static volatile int g_sys_drawing;
+static volatile unsigned long g_sys_events;
+
+static void on_sysutil_event(u64 status, u64 param, void *usrdata)
+{
+  (void)param;
+  (void)usrdata;
+
+  g_sys_events++;
+  switch (status) {
+  case SYSUTIL_EXIT_GAME:
+    g_sys_exit = 1;
+    break;
+  case SYSUTIL_MENU_OPEN:
+    g_sys_menu_open = 1;
+    break;
+  case SYSUTIL_MENU_CLOSE:
+    g_sys_menu_open = 0;
+    break;
+  case SYSUTIL_DRAW_BEGIN:
+    g_sys_drawing = 1;
+    break;
+  case SYSUTIL_DRAW_END:
+    g_sys_drawing = 0;
+    break;
+  default:
+    break;
+  }
 }
 
 static void make_checker(uint32_t *tex, int w, int h)
@@ -246,6 +287,7 @@ int main(s32 argc, const char *argv[])
     return 1;
   }
   ioPadInit(7);
+  sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, on_sysutil_event, NULL);
 
   if (!ps3_rsx2d_get_resolution(&width, &height)) {
     fprintf(stderr, "rsx2d: no resolution\n");
@@ -281,27 +323,50 @@ int main(s32 argc, const char *argv[])
 
   ps3_rsx2d_flip(MAX_BUFFERS - 1);
 
+  /* XMB transition tracking: remember whether the Quick Menu was open before
+   * the system menu (PS button) grabbed the screen so it can be restored on
+   * close. */
+  int menu_was_open = 0;
+  int xmb_prev = 0;
+
   while (!quit) {
     int scene_flip = 0, count = 0;
+    int xmb_active;
     uint32_t bg = scene ? 0x20242a : 0x101824;
 
+    sysUtilCheckCallback();
+
     read_pad(&in);
-    quit = in.quit;
+    quit = in.quit || g_sys_exit;
     scene_flip = in.scene_flip;
 
-    qm_input(&menu, in.up, in.down, in.cross, in.circle, in.triangle,
-             in.l1, in.r1);
+    xmb_active = (g_sys_menu_open || g_sys_drawing) ? 1 : 0;
+    if (xmb_active && !xmb_prev) {
+      /* XMB just opened: pin the menu open for the whole overlay duration
+       * rather than bleeding local-button state into the system menu. */
+      menu_was_open = qm_is_open(&menu);
+      qm_set_open(&menu, 1);
+    } else if (!xmb_active && xmb_prev) {
+      /* XMB just closed: hand the menu back to its pre-overlay state. */
+      qm_set_open(&menu, menu_was_open);
+    }
+    xmb_prev = xmb_active;
+
+    if (!xmb_active) {
+      qm_input(&menu, in.up, in.down, in.cross, in.circle, in.triangle,
+               in.l1, in.r1);
+
+      /* CROSS activates the selected item while the menu is open; when the
+       * menu is closed it doubles as the sample's texture toggle. The menu
+       * owns one edge per button, so a CROSS consumed by the menu must not
+       * also flip tex_on underneath it. */
+      if (in.cross && !qm_is_open(&menu))
+        tex_on = 1 - tex_on;
+
+      if (scene_flip)
+        scene = 1 - scene;
+    }
     qm_update(&menu);
-
-    /* CROSS activates the selected item while the menu is open; when the menu
-     * is closed it doubles as the sample's texture toggle. The menu owns one
-     * edge per button, so a CROSS consumed by the menu must not also flip
-     * tex_on underneath it. */
-    if (in.cross && !qm_is_open(&menu))
-      tex_on = 1 - tex_on;
-
-    if (scene_flip)
-      scene = 1 - scene;
 
     ps3_rsx2d_wait_flip();
     ps3_rsx2d_bind_framebuffer(&fb[current]);
@@ -382,13 +447,21 @@ int main(s32 argc, const char *argv[])
 
     /* Public UI layer demo: a scene label drawn straight through the library
      * helpers (the Quick Menu renders its own text with the very same call),
-     * proving an external app can lay down primitives+text without the menu. */
+     * proving an external app can lay down primitives+text without the menu.
+     * It also doubles as a sysutil echo: the XMB state plus how many system
+     * events were delivered since boot, so a headless/log run can confirm
+     * the callback fired even after the overlay has closed. */
     {
+      char label[64];
+      const char *state = xmb_active ? "XMB open" : "XMB idle";
       int us = ps3_rsx2d_ui_scale_for_height((uint32_t)height);
-      int lw = ps3_rsx2d_ui_text_width("rsx2d sample - L1/R1: Quick Menu", us);
+      int lw;
+
+      snprintf(label, sizeof(label), "rsx2d sample - %s events=%lu",
+               state, g_sys_events);
+      lw = ps3_rsx2d_ui_text_width(label, us);
       count = ps3_rsx2d_ui_text(cmds, count, MAX_COMMANDS,
-                                (int)width - 92 - lw, 14,
-                                "rsx2d sample - L1/R1: Quick Menu", us,
+                                (int)width - 92 - lw, 14, label, us,
                                 0xe0ffffffu);
     }
 
@@ -400,6 +473,7 @@ int main(s32 argc, const char *argv[])
   }
 
   ioPadEnd();
+  sysUtilUnregisterCallback(SYSUTIL_EVENT_SLOT0);
   ps3_rsx2d_clear_texture();
   ps3_rsx2d_shutdown();
   free(host_addr);
