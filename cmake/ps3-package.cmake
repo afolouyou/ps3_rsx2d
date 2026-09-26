@@ -1,6 +1,7 @@
 # ps3-package.cmake — PS3 packaging helpers (mirrors ps3dev/PSL1GHT ppu_rules
 # for the newlib flow: elf -> strip -> sprxlinker -> make_self / fself, and
-# npdrm EBOOT + PARAM.SFO -> pkg).
+# npdrm EBOOT + PARAM.SFO -> pkg; plus the Lv-2 PRX flow:
+# elf -> prx-gen -> fself).
 #
 # Requires PS3DEV/PSL1GHT paths (set by the toolchain file).
 
@@ -68,4 +69,79 @@ function(ps3_rsx2d_add_pkg _tgt)
 
   add_custom_target(${ARG_TARGET}_pkg DEPENDS ${_pkg})
   set(${_tgt}_PKG ${_pkg} PARENT_SCOPE)
+endfunction()
+
+# ps3_rsx2d_add_prx — build a Loadable Lv-2 PRX (AGENTS.md tier 4) from a
+# single C source and fake-sign it with fself to a .fake.sprx (the pairing
+# that loads under a .fake.self / plain .self host, same as the sample's
+# own .fake.self). Pipeline: crt (prx/lv2-prx.S) + source -> ld (with the
+# vendored lv2-prx.specs/ld) -> prx-gen -> fself.
+#
+#   ps3_rsx2d_add_prx(<tgt> SOURCE <c> NAME <module> [VERSION <ver>])
+#
+# The 0x700000A4 relocation-segment and module-info plumbing is all prx-gen
+# and the vendored crt/ld job; a PRX must not carry function bodies with
+# their own TOC use beyond what module_start/stop need, and must not use
+# TLS (prx-gen refuses it).
+function(ps3_rsx2d_add_prx _tgt)
+  set(_one ARGS SOURCE NAME VERSION)
+  cmake_parse_arguments(ARG "" "${_one}" "" ${ARGN})
+
+  if(NOT ARG_SOURCE OR NOT ARG_NAME)
+    message(FATAL_ERROR "ps3_rsx2d_add_prx: SOURCE and NAME required")
+  endif()
+  if(NOT ARG_VERSION)
+    set(ARG_VERSION 1.0)
+  endif()
+
+  set(_prx_dir ${CMAKE_SOURCE_DIR}/prx)
+  set(_obj ${CMAKE_CURRENT_BINARY_DIR}/${ARG_NAME}.o)
+  set(_crt ${CMAKE_CURRENT_BINARY_DIR}/lv2-prx-crt.o)
+  set(_elf ${CMAKE_CURRENT_BINARY_DIR}/${ARG_NAME}.elf)
+  set(_prx ${CMAKE_CURRENT_BINARY_DIR}/${ARG_NAME}.prx)
+  set(_sprx ${CMAKE_CURRENT_BINARY_DIR}/${ARG_NAME}.fake.sprx)
+  set(_cc ${PS3DEV}/ppu/bin/powerpc64-ps3-elf-gcc)
+
+  add_custom_command(OUTPUT ${_obj}
+    COMMAND ${_cc} -c -O2 -ffreestanding
+            -fno-asynchronous-unwind-tables -fno-unwind-tables
+            -I${CMAKE_SOURCE_DIR}/lib/include -I${PS3DEV}/ppu/include
+            ${ARG_SOURCE} -o ${_obj}
+    DEPENDS ${ARG_SOURCE}
+    COMMENT "PRX compile ${ARG_NAME}"
+    VERBATIM)
+
+  add_custom_command(OUTPUT ${_crt}
+    COMMAND ${_cc} -c ${_prx_dir}/lv2-prx.S -o ${_crt}
+    DEPENDS ${_prx_dir}/lv2-prx.S
+    COMMENT "PRX crt ${ARG_NAME}"
+    VERBATIM)
+
+  # The 2.22 binutils ld needs --no-opd-optimize (bare .opd descriptors
+  # would trip its OPD array check) and cannot take --no-warn-rwx-segments.
+  add_custom_command(OUTPUT ${_elf}
+    COMMAND ${_cc} -specs=${_prx_dir}/lv2-prx.specs -nostartfiles
+            -Wl,-q -Wl,-T,${_prx_dir}/lv2-prx.ld -Wl,--no-opd-optimize
+            ${_crt} ${_obj} -o ${_elf}
+    DEPENDS ${_crt} ${_obj}
+    COMMENT "PRX link ${ARG_NAME}"
+    VERBATIM)
+
+  add_custom_command(OUTPUT ${_prx}
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/fixprx-opd.py ${_elf}
+    COMMAND ${PS3DEV}/bin/prx-gen build ${_elf} -o ${_prx}
+            --name ${ARG_NAME} --version ${ARG_VERSION}
+    DEPENDS ${_elf}
+    COMMENT "PRX fixprx-opd + prx-gen ${ARG_NAME}"
+    VERBATIM)
+
+  add_custom_command(OUTPUT ${_sprx}
+    COMMAND ${PS3DEV}/bin/fself ${_prx} ${_sprx}
+    DEPENDS ${_prx}
+    COMMENT "PRX fake-sign ${ARG_NAME}"
+    VERBATIM)
+
+  add_custom_target(${_tgt} ALL DEPENDS ${_sprx})
+  set(${_tgt}_SPRX ${_sprx} PARENT_SCOPE)
+  set(${_tgt}_PRX ${_prx} PARENT_SCOPE)
 endfunction()

@@ -54,3 +54,17 @@ ps3_rsx2d_add_self(rsx2d_sample_self TARGET rsx2d_sample
 ps3_rsx2d_add_pkg(rsx2d_sample_pkg TARGET rsx2d_sample
                   NAME rsx2d_sample ELF ${rsx2d_sample_self_STRIPPED}
                   TITLE "${RSX2D_TITLE}" APPID "${RSX2D_APPID}")
+
+# Stage the overlay PRX next to the booted executable: RPCS3 maps the
+# directory of the loaded file to /app_home, so sysPrxLoadModule finds
+# "/app_home/rsx2d_overlay.fake.sprx" here.
+set(_overlay_sprx ${CMAKE_BINARY_DIR}/overlay/rsx2d_overlay.fake.sprx)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_overlay.fake.sprx
+  COMMAND ${CMAKE_COMMAND} -E copy ${_overlay_sprx}
+          ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_overlay.fake.sprx
+  DEPENDS ${_overlay_sprx}
+  COMMENT "Stage overlay PRX into sample dir"
+  VERBATIM)
+add_custom_target(stage_rsx2d_overlay DEPENDS
+  ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_overlay.fake.sprx)
+add_dependencies(rsx2d_sample_self stage_rsx2d_overlay)

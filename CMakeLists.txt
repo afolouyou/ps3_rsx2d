@@ -36,6 +36,7 @@ add_compile_options(-Wall)
 add_compile_definitions($<$<BOOL:${RSX2D_NIM}>:RSX2D_NIM>)
 
 add_subdirectory(lib)
+add_subdirectory(overlay)
 add_subdirectory(sample)
 
 add_custom_target(install-local

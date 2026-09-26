@@ -19,9 +19,21 @@
 
 #include <io/pad.h>
 #include <sysutil/sysutil.h>
+#include <sys/prx.h>
+
+/* PSL1GHT en/shared-guard bug: lv2/prx.h and sys/prx.h both guard on
+ * __LV2_PRX_H__, so including one silently empties the other. sys/prx.h
+ * carries the types/constants; the module-entry prototypes it would get
+ * from lv2/prx.h never appear, so declare the four we call here. The
+ * signatures match lv2/prx.h exactly (stable PS3 ABI). */
+sysPrxId sysPrxLoadModule(const char *path, sysPrxFlags flags, sysPrxLoadModuleOption *opt);
+s32 sysPrxStartModule(sysPrxId id, size_t args, void *argp, s32 *modres, sysPrxFlags flags, sysPrxStartModuleOption *opt);
+s32 sysPrxStopModule(sysPrxId id, size_t args, void *argp, s32 *modres, sysPrxFlags flags, sysPrxStartModuleOption *opt);
+sysPrxId sysPrxUnloadModule(sysPrxId id, sysPrxFlags flags, sysPrxLoadModuleOption *opt);
 
 #include "ps3_rsx2d.h"
 #include "ps3_rsx2d_ui.h"
+#include "rsx2d_overlay.h"
 #include "quickmenu.h"
 
 #define MAX_BUFFERS 2
@@ -255,6 +267,11 @@ int main(s32 argc, const char *argv[])
   quickmenu menu;
   pad_input in;
   qm_item items[QM_MAX_ITEMS];
+  rsx2d_overlay_api overlay_api;
+  char prx_state[64];
+  sysPrxId prx_id = 0;
+
+  prx_state[0] = '\0';
 
   items[0].name = "Resume";
   items[0].enabled = 1;
@@ -288,6 +305,38 @@ int main(s32 argc, const char *argv[])
   }
   ioPadInit(7);
   sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, on_sysutil_event, NULL);
+
+  /* Loadable Lv-2 overlay (AGENTS.md tier 4): load+start the PRX next to
+   * this executable (RPCS3 maps the boot file's directory to /app_home),
+   * hand it the api table via argp, then call back into it. The module
+   * itself only fills the table and pings; later tiers move the whole
+   * Quick Menu inside it. */
+  {
+    int rc, modres = 0;
+
+    prx_id = sysPrxLoadModule("/app_home/rsx2d_overlay.fake.sprx", 0, NULL);
+    if (prx_id < 0) {
+      snprintf(prx_state, sizeof(prx_state), "PRX load rc=%d", (int)prx_id);
+      prx_id = 0;
+    } else {
+      rc = sysPrxStartModule(prx_id, sizeof(overlay_api), &overlay_api,
+                             &modres, 0, NULL);
+      if (rc != 0 || modres != 0 || overlay_api.magic != RSX2D_OVERLAY_MAGIC ||
+          overlay_api.abi_version != RSX2D_OVERLAY_ABI_VERSION ||
+          overlay_api.started != 1 ||
+          overlay_api.selftest != RSX2D_OVERLAY_PING_MAGIC * 2) {
+        snprintf(prx_state, sizeof(prx_state),
+                 "PRX start rc=%d res=%d magic=%08x selftest=%d", rc, modres,
+                 (unsigned)overlay_api.magic, (int)overlay_api.selftest);
+      } else {
+        snprintf(prx_state, sizeof(prx_state), "PRX OK selftest=%d",
+                 (int)overlay_api.selftest);
+      }
+    }
+  }
+
+  if (prx_state[0] != '\0')
+    fprintf(stderr, "[PRX] %s\n", prx_state);
 
   if (!ps3_rsx2d_get_resolution(&width, &height)) {
     fprintf(stderr, "rsx2d: no resolution\n");
@@ -457,8 +506,8 @@ int main(s32 argc, const char *argv[])
       int us = ps3_rsx2d_ui_scale_for_height((uint32_t)height);
       int lw;
 
-      snprintf(label, sizeof(label), "rsx2d sample - %s events=%lu",
-               state, g_sys_events);
+      snprintf(label, sizeof(label), "rsx2d sample - %s events=%lu %s",
+               state, g_sys_events, prx_state);
       lw = ps3_rsx2d_ui_text_width(label, us);
       count = ps3_rsx2d_ui_text(cmds, count, MAX_COMMANDS,
                                 (int)width - 92 - lw, 14, label, us,
@@ -474,6 +523,11 @@ int main(s32 argc, const char *argv[])
 
   ioPadEnd();
   sysUtilUnregisterCallback(SYSUTIL_EVENT_SLOT0);
+  if (prx_id > 0) {
+    int modres = 0;
+    sysPrxStopModule(prx_id, 0, NULL, &modres, 0, NULL);
+    sysPrxUnloadModule(prx_id, 0, NULL);
+  }
   ps3_rsx2d_clear_texture();
   ps3_rsx2d_shutdown();
   free(host_addr);
