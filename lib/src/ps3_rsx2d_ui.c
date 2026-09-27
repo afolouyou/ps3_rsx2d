@@ -40,29 +40,34 @@ int ps3_rsx2d_ui_blend(ps3_rsx2d_cmd *cmds, int i, int max,
   return i + 1;
 }
 
+static const uint16_t *glyph_for(unsigned char c)
+{
+  if (c < RSX2D_FONT_FIRST || c > RSX2D_FONT_LAST)
+    return rsx2d_font['?' - RSX2D_FONT_FIRST];
+  return rsx2d_font[c - RSX2D_FONT_FIRST];
+}
+
+static unsigned glyph_adv(unsigned char c)
+{
+  if (c < RSX2D_FONT_FIRST || c > RSX2D_FONT_LAST)
+    return rsx2d_font_adv['?' - RSX2D_FONT_FIRST];
+  return rsx2d_font_adv[c - RSX2D_FONT_FIRST];
+}
+
 int ps3_rsx2d_ui_text_width(const char *s, int scale)
 {
   int n = 0;
   if (scale < 1)
     scale = 1;
+  /* advances are the face's true advances, so the sum IS the string width */
   for (; s && *s; s++)
-    n++;
-  if (n == 0)
-    return 0;
-  /* no trailing inter-glyph gap on the last cell */
-  return (n * RSX2D_FONT_ADVANCE - 1) * scale;
+    n += (int)glyph_adv((unsigned char)*s);
+  return n * scale;
 }
 
 int ps3_rsx2d_ui_text_height(int scale)
 {
   return (scale < 1 ? 1 : scale) * RSX2D_FONT_CELL_H;
-}
-
-static const uint16_t *glyph_for(unsigned char c)
-{
-  if (c < RSX2D_FONT_FIRST || c > RSX2D_FONT_LAST)
-    return rsx2d_font5x7['?' - RSX2D_FONT_FIRST];
-  return rsx2d_font5x7[c - RSX2D_FONT_FIRST];
 }
 
 int ps3_rsx2d_ui_text(ps3_rsx2d_cmd *cmds, int i, int max,
@@ -100,7 +105,7 @@ int ps3_rsx2d_ui_text(ps3_rsx2d_cmd *cmds, int i, int max,
           return i;
       }
     }
-    pen += RSX2D_FONT_ADVANCE * scale;
+    pen += (int)glyph_adv((unsigned char)*s) * scale;
   }
   return i;
 }

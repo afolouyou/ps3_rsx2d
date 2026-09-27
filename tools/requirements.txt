@@ -1,0 +1,4 @@
+# Host-side tools: gen_font.py rasterizes glyphs with FreeType (build host
+# only, never a PS3/guest dependency). Not needed to build the targets — only
+# to re-bake tools/fonts/LiberationSans-Regular.ttf into ps3_rsx2d_font.h.
+freetype-py>=2.5

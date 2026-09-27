@@ -5,3 +5,4 @@ artifacts-pretoolchain-*/
 *.self
 *.pkg
 *.fake.self
+tools/__pycache__/
