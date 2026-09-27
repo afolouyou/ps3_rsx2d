@@ -96,6 +96,7 @@ static rsxProgramAttrib *g_tex_attr_uv;
 static rsxProgramAttrib *g_tex_unit;
 
 static void *g_tex_verts;
+static void *g_ui_verts;
 
 /* Sprite texture (single RGBA atlas backing the TEXTURED_QUAD pass). */
 static void *g_tex_mem;
@@ -103,6 +104,15 @@ static u32 g_tex_offset;
 static u32 g_tex_cap;
 static int g_tex_w;
 static int g_tex_h;
+
+/* UI texture (second RGBA atlas backing the TEXTURED_QUAD_UI pass). Kept
+ * separate from the sprite one so each pass resolves its own UVs against its
+ * own pixels; the pass reloads the same texture unit 0 between draws. */
+static void *g_ui_mem;
+static u32 g_ui_offset;
+static u32 g_ui_cap;
+static int g_ui_w;
+static int g_ui_h;
 
 static int pipeline_init(void)
 {
@@ -189,6 +199,16 @@ static int pipeline_init(void)
     return 0;
   }
 
+  g_ui_verts = rsxMemalign(64, PS3_RSX2D_MAX_TEX_QUADS * 4 * PS3_RSX2D_TEX_FLOATS * sizeof(float));
+  if (g_ui_verts == NULL) {
+    rsxFree(g_tex_verts);
+    g_tex_verts = NULL;
+    rsxFree(buf);
+    rsxFree(g_fill_verts);
+    g_fill_verts = NULL;
+    return 0;
+  }
+
   g_blend_verts = rsxMemalign(64, PS3_RSX2D_MAX_BLEND_QUADS * 4 * PS3_RSX2D_FILL_FLOATS * sizeof(float));
   if (g_blend_verts == NULL) {
     rsxFree(g_tex_verts);
@@ -206,11 +226,14 @@ static void pipeline_free(void)
 {
   if (g_blend_verts)
     rsxFree(g_blend_verts);
+  if (g_ui_verts)
+    rsxFree(g_ui_verts);
   if (g_tex_verts)
     rsxFree(g_tex_verts);
   if (g_fill_verts)
     rsxFree(g_fill_verts);
   g_blend_verts = NULL;
+  g_ui_verts = NULL;
   g_tex_verts = NULL;
   g_fill_verts = NULL;
 }
@@ -454,12 +477,83 @@ static void emit_texquad(float *v, const ps3_rsx2d_cmd *c)
   v[27] = l; v[28] = b; v[29] = 0.0f; v[30] = fr; v[31] = fg; v[32] = fb; v[33] = 1.0f; v[34] = u0; v[35] = v1;
 }
 
+/* Load one of the two atlases into the shared texture unit and set the
+ * sampler/blend state both textured passes use. The unit index, shader pair
+ * and blend equation are identical for the sprite and UI atlases, so the
+ * second pass differs only in which texture and which vertex array it binds. */
+static void tex_pass_begin(void *mem, u32 offset, int tw, int th)
+{
+  gcmTexture tex;
+
+  sync_range(mem, (u32)tw * (u32)th * 4u);
+
+  memset(&tex, 0, sizeof(tex));
+  tex.format = GCM_TEXTURE_FORMAT_A8R8G8B8 | GCM_TEXTURE_FORMAT_LIN;
+  tex.mipmap = 1;
+  tex.dimension = GCM_TEXTURE_DIMS_2D;
+  tex.cubemap = GCM_FALSE;
+  tex.remap = (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_B_SHIFT) |
+              (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_G_SHIFT) |
+              (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_R_SHIFT) |
+              (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_A_SHIFT) |
+              (GCM_TEXTURE_REMAP_COLOR_B << GCM_TEXTURE_REMAP_COLOR_B_SHIFT) |
+              (GCM_TEXTURE_REMAP_COLOR_G << GCM_TEXTURE_REMAP_COLOR_G_SHIFT) |
+              (GCM_TEXTURE_REMAP_COLOR_R << GCM_TEXTURE_REMAP_COLOR_R_SHIFT) |
+              (GCM_TEXTURE_REMAP_COLOR_A << GCM_TEXTURE_REMAP_COLOR_A_SHIFT);
+  tex.width = (u16)tw;
+  tex.height = (u16)th;
+  tex.depth = 1;
+  tex.pitch = (u32)tw * 4u;
+  tex.location = GCM_LOCATION_RSX;
+  tex.offset = offset;
+  rsxLoadTexture(g_ctx, g_tex_unit->index, &tex);
+
+  rsxTextureControl(g_ctx, g_tex_unit->index, GCM_TRUE, 0 << 8, 12 << 8,
+                    GCM_TEXTURE_MAX_ANISO_1);
+  rsxTextureFilter(g_ctx, g_tex_unit->index, 0,
+                   GCM_TEXTURE_LINEAR, GCM_TEXTURE_LINEAR, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+  rsxTextureWrapMode(g_ctx, g_tex_unit->index,
+                     GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_CLAMP_TO_EDGE,
+                     GCM_TEXTURE_CLAMP_TO_EDGE, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
+  rsxSetBlendFunc(g_ctx, GCM_SRC_ALPHA, GCM_ONE_MINUS_SRC_ALPHA, GCM_SRC_ALPHA,
+                  GCM_ONE_MINUS_SRC_ALPHA);
+  rsxSetBlendEquation(g_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+  rsxSetBlendEnable(g_ctx, GCM_TRUE);
+
+  rsxLoadVertexProgram(g_ctx, g_tex_vp, g_tex_vp_ucode);
+  rsxLoadFragmentProgramLocation(g_ctx, g_tex_fp, g_tex_fp_offset, GCM_LOCATION_RSX);
+
+  rsxInvalidateTextureCache(g_ctx, GCM_INVALIDATE_TEXTURE);
+}
+
+/* Bind one of the textured passes' vertex arrays and issue the draw. */
+static void tex_pass_draw(void *verts, int quads)
+{
+  u32 v_offset;
+
+  sync_range(verts, (u32)quads * 4u * PS3_RSX2D_TEX_FLOATS * sizeof(float));
+  rsxAddressToOffset(verts, &v_offset);
+  rsxBindVertexArrayAttrib(g_ctx, g_tex_attr_pos->index, 0, v_offset,
+                           PS3_RSX2D_TEX_FLOATS * sizeof(float), 3, GCM_VERTEX_DATA_TYPE_F32,
+                           GCM_LOCATION_RSX);
+  rsxBindVertexArrayAttrib(g_ctx, g_tex_attr_color->index, 0,
+                           v_offset + 3 * sizeof(float), PS3_RSX2D_TEX_FLOATS * sizeof(float),
+                           4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+  rsxBindVertexArrayAttrib(g_ctx, g_tex_attr_uv->index, 0,
+                           v_offset + 7 * sizeof(float), PS3_RSX2D_TEX_FLOATS * sizeof(float),
+                           2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+
+  rsxDrawVertexArray(g_ctx, GCM_TYPE_QUADS, 0, quads * 4);
+  rsxInvalidateVertexCache(g_ctx);
+}
+
 void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
 {
   int i;
   int fill_count = 0;
   int blend_count = 0;
   int tex_count = 0;
+  int ui_count = 0;
   int blend_runs_n = 0;
   u16 blend_runs[PS3_RSX2D_MAX_BLEND_QUADS];
   u8 blend_run_a[PS3_RSX2D_MAX_BLEND_QUADS];
@@ -501,6 +595,11 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
         continue;
       emit_texquad((float *)g_tex_verts + tex_count * 4 * PS3_RSX2D_TEX_FLOATS, &commands[i]);
       tex_count++;
+    } else if (commands[i].kind == PS3_RSX2D_CMD_TEXTURED_QUAD_UI) {
+      if (ui_count >= PS3_RSX2D_MAX_TEX_QUADS)
+        continue;
+      emit_texquad((float *)g_ui_verts + ui_count * 4 * PS3_RSX2D_TEX_FLOATS, &commands[i]);
+      ui_count++;
     }
   }
 
@@ -580,62 +679,17 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
   }
 
   if (tex_count > 0 && g_tex_mem != NULL && g_tex_w > 0 && g_tex_h > 0) {
-    gcmTexture tex;
+    tex_pass_begin(g_tex_mem, g_tex_offset, g_tex_w, g_tex_h);
+    tex_pass_draw(g_tex_verts, tex_count);
+    rsxSetBlendEnable(g_ctx, GCM_FALSE);
+  }
 
-    sync_range(g_tex_mem, (u32)g_tex_w * (u32)g_tex_h * 4u);
-
-    memset(&tex, 0, sizeof(tex));
-    tex.format = GCM_TEXTURE_FORMAT_A8R8G8B8 | GCM_TEXTURE_FORMAT_LIN;
-    tex.mipmap = 1;
-    tex.dimension = GCM_TEXTURE_DIMS_2D;
-    tex.cubemap = GCM_FALSE;
-    tex.remap = (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_B_SHIFT) |
-                (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_G_SHIFT) |
-                (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_R_SHIFT) |
-                (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_A_SHIFT) |
-                (GCM_TEXTURE_REMAP_COLOR_B << GCM_TEXTURE_REMAP_COLOR_B_SHIFT) |
-                (GCM_TEXTURE_REMAP_COLOR_G << GCM_TEXTURE_REMAP_COLOR_G_SHIFT) |
-                (GCM_TEXTURE_REMAP_COLOR_R << GCM_TEXTURE_REMAP_COLOR_R_SHIFT) |
-                (GCM_TEXTURE_REMAP_COLOR_A << GCM_TEXTURE_REMAP_COLOR_A_SHIFT);
-    tex.width = (u16)g_tex_w;
-    tex.height = (u16)g_tex_h;
-    tex.depth = 1;
-    tex.pitch = (u32)g_tex_w * 4u;
-    tex.location = GCM_LOCATION_RSX;
-    tex.offset = g_tex_offset;
-    rsxLoadTexture(g_ctx, g_tex_unit->index, &tex);
-
-    rsxTextureControl(g_ctx, g_tex_unit->index, GCM_TRUE, 0 << 8, 12 << 8,
-                      GCM_TEXTURE_MAX_ANISO_1);
-    rsxTextureFilter(g_ctx, g_tex_unit->index, 0,
-                     GCM_TEXTURE_LINEAR, GCM_TEXTURE_LINEAR, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
-    rsxTextureWrapMode(g_ctx, g_tex_unit->index,
-                       GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_CLAMP_TO_EDGE,
-                       GCM_TEXTURE_CLAMP_TO_EDGE, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
-    rsxSetBlendFunc(g_ctx, GCM_SRC_ALPHA, GCM_ONE_MINUS_SRC_ALPHA, GCM_SRC_ALPHA,
-                    GCM_ONE_MINUS_SRC_ALPHA);
-    rsxSetBlendEquation(g_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
-    rsxSetBlendEnable(g_ctx, GCM_TRUE);
-
-    rsxLoadVertexProgram(g_ctx, g_tex_vp, g_tex_vp_ucode);
-    rsxLoadFragmentProgramLocation(g_ctx, g_tex_fp, g_tex_fp_offset, GCM_LOCATION_RSX);
-
-    rsxInvalidateTextureCache(g_ctx, GCM_INVALIDATE_TEXTURE);
-
-    sync_range(g_tex_verts, (u32)tex_count * 4u * PS3_RSX2D_TEX_FLOATS * sizeof(float));
-    rsxAddressToOffset(g_tex_verts, &v_offset);
-    rsxBindVertexArrayAttrib(g_ctx, g_tex_attr_pos->index, 0, v_offset,
-                             PS3_RSX2D_TEX_FLOATS * sizeof(float), 3, GCM_VERTEX_DATA_TYPE_F32,
-                             GCM_LOCATION_RSX);
-    rsxBindVertexArrayAttrib(g_ctx, g_tex_attr_color->index, 0,
-                             v_offset + 3 * sizeof(float), PS3_RSX2D_TEX_FLOATS * sizeof(float),
-                             4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-    rsxBindVertexArrayAttrib(g_ctx, g_tex_attr_uv->index, 0,
-                             v_offset + 7 * sizeof(float), PS3_RSX2D_TEX_FLOATS * sizeof(float),
-                             2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-
-    rsxDrawVertexArray(g_ctx, GCM_TYPE_QUADS, 0, tex_count * 4);
-    rsxInvalidateVertexCache(g_ctx);
+  /* UI atlas last: an icon sheet or panel chrome must never be occluded by
+   * the scene's sprites. Reloading texture unit 0 is what switches which
+   * atlas the very same shader samples. */
+  if (ui_count > 0 && g_ui_mem != NULL && g_ui_w > 0 && g_ui_h > 0) {
+    tex_pass_begin(g_ui_mem, g_ui_offset, g_ui_w, g_ui_h);
+    tex_pass_draw(g_ui_verts, ui_count);
     rsxSetBlendEnable(g_ctx, GCM_FALSE);
   }
 
@@ -684,4 +738,47 @@ void ps3_rsx2d_clear_texture(void)
   g_tex_cap = 0;
   g_tex_w = 0;
   g_tex_h = 0;
+}
+
+int ps3_rsx2d_set_ui_texture(int width, int height, const void *rgba)
+{
+  u32 size;
+
+  if (rgba == NULL || width <= 0 || height <= 0)
+    return 0;
+  size = (u32)width * (u32)height * 4u;
+
+  if (g_ui_mem == NULL || size > g_ui_cap) {
+    void *mem;
+    mem = rsxMemalign(64, size);
+    if (mem == NULL)
+      return 0;
+    if (g_ui_mem != NULL)
+      rsxFree(g_ui_mem);
+    g_ui_mem = mem;
+    g_ui_cap = size;
+    if (rsxAddressToOffset(g_ui_mem, &g_ui_offset) != 0) {
+      rsxFree(g_ui_mem);
+      g_ui_mem = NULL;
+      g_ui_cap = 0;
+      return 0;
+    }
+  }
+
+  memcpy(g_ui_mem, rgba, size);
+  g_ui_w = width;
+  g_ui_h = height;
+  return 1;
+}
+
+void ps3_rsx2d_clear_ui_texture(void)
+{
+  if (g_ui_mem) {
+    rsxFree(g_ui_mem);
+    g_ui_mem = NULL;
+  }
+  g_ui_offset = 0;
+  g_ui_cap = 0;
+  g_ui_w = 0;
+  g_ui_h = 0;
 }

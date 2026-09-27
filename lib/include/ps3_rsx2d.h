@@ -6,13 +6,24 @@
 /* rsx2d — 2D renderer for the PS3 RSX (PSL1GHT legacy surface).
  *
  * Command-list draw API: the app fills ps3_rsx2d_cmd[] per frame and
- * ps3_rsx2d_draw() splits it into three GPU passes:
+ * ps3_rsx2d_draw() splits it into four GPU passes:
  *   - PS3_RSX2D_CMD_FILL_RECT     : solid color quads, blend off
  *   - PS3_RSX2D_CMD_BLEND_RECT    : translucent quads, alpha from the color
  *                                   field (0xAARRGGBB); drawn in per-alpha
  *                                   runs through constant-color blending
  *   - PS3_RSX2D_CMD_TEXTURED_QUAD : quads sampling the sprite texture
  *                                   (single RGBA atlas), src-alpha blend
+ *   - PS3_RSX2D_CMD_TEXTURED_QUAD_UI : the same, but sampling the second,
+ *                                   independently allocated texture owned by
+ *                                   ps3_rsx2d_set_ui_texture(); drawn last
+ *
+ * Two independent RGBA textures exist so a UI layer can own its own atlas
+ * (icon sheet, panel chrome) without fighting the scene for one allocation,
+ * and without the two passes' commands interleaving: each pass consumes its
+ * own kind and draws from its own vertices, so the UI atlas is never sampled
+ * with the scene's UVs. The second pass reuses the same shader pair and
+ * texture unit 0, just reloaded between draws, so there is no new pipeline
+ * state and no extra sampler setup cost per frame.
  *
  * NOTE: constant-color blending is used for BLEND_RECT because some emulator
  * paths (RPCS3) ignore the fragment alpha with SRC_ALPHA factors on the
@@ -21,7 +32,7 @@
  *
  * Pass order is fixed and independent of the order of the commands in the
  * array, so a translucent panel always lands above the opaque background and
- * below the sprites.
+ * below the sprites, and the UI texture's quads land above everything else.
  *
  * No text, no HTML, no external assets. Singleton context.
  */
@@ -29,10 +40,13 @@
 #define PS3_RSX2D_CMD_FILL_RECT     1u
 #define PS3_RSX2D_CMD_BLEND_RECT    3u
 #define PS3_RSX2D_CMD_TEXTURED_QUAD 2u
+#define PS3_RSX2D_CMD_TEXTURED_QUAD_UI 4u
 
-/* Fixed-point UV encoding used by TEXTURED_QUAD (matches the old glyph
- * path): u0..v1 are 16:0 fixed point over [0, 1] in PS3_RSX2D_UV_SCALE
- * units (e.g. u0=0 takes 0, u1=PS3_RSX2D_UV_SCALE takes 1.0). */
+/* Fixed-point UV encoding used by TEXTURED_QUAD and TEXTURED_QUAD_UI
+ * (matches the old glyph path): u0..v1 are 16:0 fixed point over [0, 1] in
+ * PS3_RSX2D_UV_SCALE units (e.g. u0=0 takes 0, u1=PS3_RSX2D_UV_SCALE takes
+ * 1.0). The two passes share the encoding; only the texture they resolve it
+ * against differs. */
 #define PS3_RSX2D_UV_SCALE 1024
 
 typedef struct ps3_rsx2d_cmd {
@@ -79,5 +93,13 @@ void ps3_rsx2d_wait_flip(void);
  * RSX local memory with a PPU->RSX cache sync. w/h must be > 0. */
 int ps3_rsx2d_set_texture(int width, int height, const void *rgba);
 void ps3_rsx2d_clear_texture(void);
+
+/* UI texture for the TEXTURED_QUAD_UI pass: a second, independent RGBA
+ * atlas, so an icon sheet or panel chrome can live apart from the scene
+ * sprite. Same copy-and-sync contract as ps3_rsx2d_set_texture, separate
+ * allocation; reallocates only when the new size exceeds the current one.
+ * While no UI texture is set, TEXTURED_QUAD_UI commands are skipped. */
+int ps3_rsx2d_set_ui_texture(int width, int height, const void *rgba);
+void ps3_rsx2d_clear_ui_texture(void);
 
 #endif /* PS3_RSX2D_H */

@@ -19,6 +19,7 @@ const
   CmdFillRect* = 1'u32
   CmdTexQuad* = 2'u32
   CmdBlendRect* = 3'u32
+  CmdTexQuadUi* = 4'u32
   UVScale* = 1024'u32
 
 proc initLib*(host: pointer, size: uint32): bool {.importc: "ps3_rsx2d_init", cdecl.}
@@ -32,6 +33,8 @@ proc flip*(id: cint) {.importc: "ps3_rsx2d_flip", cdecl.}
 proc waitFlip*() {.importc: "ps3_rsx2d_wait_flip", cdecl.}
 proc setTexture*(w: cint, h: cint, rgba: pointer) {.importc: "ps3_rsx2d_set_texture", cdecl.}
 proc clearTexture*() {.importc: "ps3_rsx2d_clear_texture", cdecl.}
+proc setUiTexture*(w: cint, h: cint, rgba: pointer) {.importc: "ps3_rsx2d_set_ui_texture", cdecl.}
+proc clearUiTexture*() {.importc: "ps3_rsx2d_clear_ui_texture", cdecl.}
 
 proc putRect*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint, color: uint32) =
   cmds[i] = Cmd(kind: CmdFillRect, x: x, y: y, w: w, h: h,
@@ -40,6 +43,12 @@ proc putRect*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint, color: ui
 proc putQuad*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
               u0, v0, u1, v1: cint, color: uint32) =
   cmds[i] = Cmd(kind: CmdTexQuad, x: x, y: y, w: w, h: h,
+                u0: u0, v0: v0, u1: u1, v1: v1, color: color)
+
+## Quad sampling the second, UI-owned atlas (drawn above the sprite pass).
+proc putQuadUi*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
+                u0, v0, u1, v1: cint, color: uint32) =
+  cmds[i] = Cmd(kind: CmdTexQuadUi, x: x, y: y, w: w, h: h,
                 u0: u0, v0: v0, u1: u1, v1: v1, color: color)
 
 proc putBlend*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
