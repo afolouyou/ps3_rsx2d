@@ -85,12 +85,27 @@ checkerboard (`#109AC4` / `#115704`) from `make_checker`.
   the app's own `memalign`'d region (sample uses 32 MiB); buffers and texture are
   carved from it. No `malloc` in the library.
 - **Command list API.** The app fills `ps3_rsx2d_cmd[]` each frame and
-  `ps3_rsx2d_draw()` splits it into **three** GPU passes: opaque fill quads
+  `ps3_rsx2d_draw()` splits it into **four** GPU passes: opaque fill quads
   (`FILL_RECT`, 7 floats/vertex, blend **off**), translucent quads
   (`BLEND_RECT`, color `0xAARRGGBB`, drawn in per-alpha runs via constant-color
   blending), then textured quads (`TEXTURED_QUAD`, 9 floats/vertex, half-float
-  UVs in `PS3_RSX2D_UV_SCALE=1024` units, src-alpha blend, `A8R8G8B8` LINEAR).
+  UVs in `PS3_RSX2D_UV_SCALE=1024` units, src-alpha blend, `A8R8G8B8` LINEAR),
+  and finally UI-atlas textured quads (`TEXTURED_QUAD_UI`, same vertex
+  layout, sampling the *second* texture — see below).
   Pass order is fixed and independent of command order.
+- **Two texture slots, one pipeline.** `ps3_rsx2d_set_texture()` owns the
+  scene sprite atlas; `ps3_rsx2d_set_ui_texture()` owns a second, independent
+  RGBA atlas for `TEXTURED_QUAD_UI`. Two reasons it is a separate allocation
+  rather than a second region of one atlas: each pass consumes only its own
+  `kind` and draws from its own vertex array, so the two command sets can
+  never interleave or resolve their UVs against the wrong pixels; and a UI
+  icon sheet keeps its own lifetime. The UI pass runs **last** (above the
+  scene sprites) and reuses the same shader pair and texture unit 0, reloaded
+  between the two draws — so there is no new pipeline state, and a frame
+  with no UI quads pays nothing. Verified on RPCS3: a UI quad drawn exactly
+  over a scene sprite shows only UI-atlas pixels (no checkerboard bleed), and
+  a half-UV UI quad shows the matching atlas quadrant. A pass whose texture
+  was never set is skipped, same as `TEXTURED_QUAD` before `set_texture()`.
 - **Blue-quad alpha is real, SRC_ALPHA is a trap on RPCS3.** The display-buffer
   surface in RPCS3 ignores the fragment alpha with `SRC_ALPHA` factors — output
   comes out fully opaque no matter the alpha (vertex color, shader constant, or
@@ -110,7 +125,10 @@ checkerboard (`#109AC4` / `#115704`) from `make_checker`.
   (`<exPS3>/ui/quick-menu`), built as `rsx2d_quickmenu` there and consumed
   in-tree by this sample via `RSX2D_QUICKMENU_DIR` (defaults to
   `../../exPS3/ui/quick-menu`, overridable). Do not add a `lib/quickmenu`
-  copy back here; change the module at its new home.
+  copy back here; change the module at its new home. Quick Menu V3 (side
+  panel/sub-columns and an icon sprite-sheet) is the planned consumer of the
+  `TEXTURED_QUAD_UI` slot above; V2.5 is monochrome by design, so do not add
+  icons to it.
 - **One UI unit per 360px of frame height:** `ps3_rsx2d_ui_scale_for_height`
   returns 720p→2, 1080p→3 (clamped 1..4). Menus built in units (see
   `qm_metrics`) keep identical proportions across resolutions. V2.5 text scale
