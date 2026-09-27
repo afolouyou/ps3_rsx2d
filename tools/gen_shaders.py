@@ -18,6 +18,7 @@ PROGRAMS = (
     ("rect.fcg", "color_fpo", "ps3_rsx2d_color_fpo", 256),
     ("tex.vcg", "tex_vpo", "ps3_rsx2d_tex_vpo", 256),
     ("tex.fcg", "tex_fpo", "ps3_rsx2d_tex_fpo", 512),
+    ("texui.fcg", "texui_fpo", "ps3_rsx2d_texui_fpo", 512),
 )
 
 SEARCH = ("cgcomp", "/opt/ps3dev/bin/cgcomp")

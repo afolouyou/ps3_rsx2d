@@ -448,6 +448,7 @@ static void quickmenu_build_items(qm_item *items, int enter_is_circle)
     items[i].on = 0;
     items[i].options = 0;
     items[i].option = 0;
+    items[i].icon = QM_ICON_NONE;
   }
 
   items[QM_IDX_RESUME].name = "Resume";
@@ -524,6 +525,22 @@ static void quickmenu_build_items(qm_item *items, int enter_is_circle)
   items[QM_IDX_SIDE].options = 2;
   items[QM_IDX_SIDE].option = 0;
   items[QM_IDX_SIDE].value = g_side_val;
+
+  /* Icon assignment as one table rather than scattered through the setup
+   * above, so the row -> RSX2D_ICON_* mapping reads (and greps) as a unit.
+   * Separators keep QM_ICON_NONE and draw no glyph. */
+  items[QM_IDX_RESUME].icon     = RSX2D_ICON_RESUME;
+  items[QM_IDX_SOUND].icon      = RSX2D_ICON_VOLUME;
+  items[QM_IDX_CURGAME].icon    = RSX2D_ICON_DISC;
+  items[QM_IDX_MESSAGES].icon   = RSX2D_ICON_MESSAGES;
+  items[QM_IDX_FRIENDS].icon    = RSX2D_ICON_FRIENDS;
+  items[QM_IDX_TROPHIES].icon   = RSX2D_ICON_TROPHIES;
+  items[QM_IDX_SCREENSHOT].icon = RSX2D_ICON_SCREENSHOT;
+  items[QM_IDX_STATUS].icon     = RSX2D_ICON_STATUS;
+  items[QM_IDX_PROFILE].icon    = RSX2D_ICON_PROFILE;
+  items[QM_IDX_QUIT].icon       = RSX2D_ICON_EXIT;
+  items[QM_IDX_CUSTOMIZE].icon  = RSX2D_ICON_CUSTOMIZE;
+  items[QM_IDX_SIDE].icon       = RSX2D_ICON_PANEL_SIDE;
 }
 
 int main(s32 argc, const char *argv[])
@@ -814,6 +831,19 @@ int main(s32 argc, const char *argv[])
   make_checker(tex, TEX_W, TEX_H);
   ps3_rsx2d_set_texture(TEX_W, TEX_H, tex);
 
+  /* Quick Menu icon sheet: owned by the menu (baked into the module), uploaded
+   * into the renderer's second atlas. The menu owns no GPU state, so this is
+   * the host's job; until it happens the renderer skips TEXTURED_QUAD_UI and
+   * the panel simply draws without glyphs. */
+  {
+    int iw = 0, ih = 0;
+    const void *sheet = qm_icon_sheet(&iw, &ih);
+    if (ps3_rsx2d_set_ui_texture(iw, ih, sheet))
+      fprintf(stderr, "[UI-TEX] %dx%d icon sheet set\n", iw, ih);
+    else
+      fprintf(stderr, "[UI-TEX] %dx%d icon sheet FAILED\n", iw, ih);
+  }
+
 #ifdef RSX2D_NIM
   fprintf(stderr, "rsx2d: nim-frame tag=%s\n", rsx2d_nim_tag());
 #endif
@@ -1065,6 +1095,7 @@ int main(s32 argc, const char *argv[])
             (unsigned long long)vsh_api.ticks);
   }
   ps3_rsx2d_clear_texture();
+  ps3_rsx2d_clear_ui_texture();
   ps3_rsx2d_shutdown();
   free(host_addr);
   free(tex);

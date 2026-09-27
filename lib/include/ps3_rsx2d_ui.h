@@ -11,9 +11,10 @@
  * command array (respecting its `max` bound, always returning the new
  * count), so they are safe to use from the app, a game loop, later a .prx.
  *
- * Everything here is quads + the baked monochrome bitmap font: no texture,
- * no shader, and alpha rides the per-command color field exactly the way the
- * BLEND_RECT pass already composites it. */
+ * Everything here is quads + the baked monochrome bitmap font: no shader of
+ * its own, and alpha rides the per-command color field exactly the way the
+ * BLEND_RECT pass already composites it. The one exception is ps3_rsx2d_ui_icon,
+ * which samples the second (UI-owned) atlas. */
 
 /* One UI layout unit per 360px of frame height, clamped to 1..4.
  * 720p -> 2, 1080p -> 3, so a panel designed in units keeps its proportions
@@ -27,6 +28,19 @@ int ps3_rsx2d_ui_fill(ps3_rsx2d_cmd *cmds, int i, int max,
                       int x, int y, int w, int h, uint32_t rgb);
 int ps3_rsx2d_ui_blend(ps3_rsx2d_cmd *cmds, int i, int max,
                        int x, int y, int w, int h, uint32_t argb);
+
+/* Append one sub-rect of the UI texture (ps3_rsx2d_set_ui_texture) as a
+ * TEXTURED_QUAD_UI: `uv` is {u0, v0, u1, v1} in PS3_RSX2D_UV_SCALE (1024)
+ * fixed-point units, so an icon sheet hands out precomputed UVs unchanged.
+ *
+ * Unlike ps3_rsx2d_ui_blend, the alpha byte of `argb` reaches the fragment, so
+ * a white-on-alpha sheet is both tinted (RGB) and faded (alpha) from the
+ * command color. Commands are skipped by the renderer while no UI texture is
+ * set, so a menu that draws icons before uploading its sheet simply shows
+ * nothing rather than sampling garbage. */
+int ps3_rsx2d_ui_icon(ps3_rsx2d_cmd *cmds, int i, int max,
+                      int x, int y, int w, int h,
+                      const uint16_t *uv, uint32_t argb);
 
 /* Monochrome bitmap text metrics and rendering. `scale` < 1 is clamped to 1;
  * glyphs scale by exact integers and alpha is carried by `argb`. Text past

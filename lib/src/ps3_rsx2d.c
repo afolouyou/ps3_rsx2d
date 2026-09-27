@@ -11,6 +11,7 @@
 #include "color_fpo.h"
 #include "tex_vpo.h"
 #include "tex_fpo.h"
+#include "texui_fpo.h"
 
 #define PS3_RSX2D_CB_SIZE 0x100000
 
@@ -85,10 +86,21 @@ static rsxFragmentProgram *g_tex_fp;
 static void *g_tex_vp_ucode;
 static u32 g_tex_fp_offset;
 
+/* UI fragment program: identical to g_tex_fp plus a texel-alpha cutout. */
+static rsxFragmentProgram *g_texui_fp;
+static u32 g_texui_fp_offset;
+
 #define PS3_RSX2D_TEX_VPO_WORDS ((192u + 3u) / 4u)
 #define PS3_RSX2D_TEX_FPO_WORDS ((128u + 3u) / 4u)
+#define PS3_RSX2D_TEXUI_FPO_WORDS ((176u + 3u) / 4u)
 static u32 g_tex_vp_blob[PS3_RSX2D_TEX_VPO_WORDS];
 static u32 g_tex_fp_blob[PS3_RSX2D_TEX_FPO_WORDS];
+static u32 g_texui_fp_blob[PS3_RSX2D_TEXUI_FPO_WORDS];
+
+/* Ucode copies the RSX must own for the lifetime of the context. */
+static void *g_rect_fp_ucode_mem;
+static void *g_tex_fp_ucode_mem;
+static void *g_texui_fp_ucode_mem;
 
 static rsxProgramAttrib *g_tex_attr_pos;
 static rsxProgramAttrib *g_tex_attr_color;
@@ -140,6 +152,7 @@ static int pipeline_init(void)
     rsxFree(buf);
     return 0;
   }
+  g_rect_fp_ucode_mem = buf;
 
   g_attr_pos = rsxVertexProgramGetAttrib(g_rect_vp, "position");
   g_attr_color = rsxVertexProgramGetAttrib(g_rect_vp, "color");
@@ -178,6 +191,7 @@ static int pipeline_init(void)
     g_fill_verts = NULL;
     return 0;
   }
+  g_tex_fp_ucode_mem = buf;
 
   g_tex_attr_pos = rsxVertexProgramGetAttrib(g_tex_vp, "position");
   g_tex_attr_color = rsxVertexProgramGetAttrib(g_tex_vp, "color");
@@ -198,6 +212,30 @@ static int pipeline_init(void)
     g_fill_verts = NULL;
     return 0;
   }
+
+  /* Second fragment program: same inputs and sampler as g_tex_fp, but it
+   * discards transparent texels. Both stay resident because one frame draws
+   * the sprite pass and the UI pass with a different program. */
+  memset(g_texui_fp_blob, 0, sizeof(g_texui_fp_blob));
+  memcpy(g_texui_fp_blob, ps3_rsx2d_texui_fpo, ps3_rsx2d_texui_fpo_size);
+  g_texui_fp = (rsxFragmentProgram *)g_texui_fp_blob;
+
+  rsxFragmentProgramGetUCode(g_texui_fp, &fp_ucode, &fpsize);
+
+  buf = rsxMemalign(64, fpsize);
+  if (buf == NULL) {
+    rsxFree(g_tex_verts);
+    g_tex_verts = NULL;
+    return 0;
+  }
+  memcpy(buf, fp_ucode, fpsize);
+  if (rsxAddressToOffset(buf, &g_texui_fp_offset) != 0) {
+    rsxFree(buf);
+    rsxFree(g_tex_verts);
+    g_tex_verts = NULL;
+    return 0;
+  }
+  g_texui_fp_ucode_mem = buf;
 
   g_ui_verts = rsxMemalign(64, PS3_RSX2D_MAX_TEX_QUADS * 4 * PS3_RSX2D_TEX_FLOATS * sizeof(float));
   if (g_ui_verts == NULL) {
@@ -226,16 +264,25 @@ static void pipeline_free(void)
 {
   if (g_blend_verts)
     rsxFree(g_blend_verts);
+  if (g_texui_fp_ucode_mem)
+    rsxFree(g_texui_fp_ucode_mem);
   if (g_ui_verts)
     rsxFree(g_ui_verts);
   if (g_tex_verts)
     rsxFree(g_tex_verts);
+  if (g_tex_fp_ucode_mem)
+    rsxFree(g_tex_fp_ucode_mem);
+  if (g_rect_fp_ucode_mem)
+    rsxFree(g_rect_fp_ucode_mem);
   if (g_fill_verts)
     rsxFree(g_fill_verts);
   g_blend_verts = NULL;
   g_ui_verts = NULL;
   g_tex_verts = NULL;
   g_fill_verts = NULL;
+  g_texui_fp_ucode_mem = NULL;
+  g_tex_fp_ucode_mem = NULL;
+  g_rect_fp_ucode_mem = NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -453,7 +500,13 @@ static void emit_fill(float *v, int x, int y, int w, int h, uint32_t color)
   v[21] = l; v[22] = b; v[23] = 0.0f; v[24] = fr; v[25] = fg; v[26] = fb; v[27] = fa; /* BL */
 }
 
-static void emit_texquad(float *v, const ps3_rsx2d_cmd *c)
+/* use_alpha 0 keeps the sprite-pass behaviour: the quad is always fully
+ * opaque, whatever the alpha byte in the command colour, so existing
+ * TEXTURED_QUAD callers that pass a bare RGB colour are unaffected.  With
+ * use_alpha 1 the alpha byte of the command colour also reaches the vertex;
+ * the UI pass does not blend from it (see the discard/constant-alpha note in
+ * AGENTS.md) but it keeps the emitted quad self-describing. */
+static void emit_texquad(float *v, const ps3_rsx2d_cmd *c, int use_alpha)
 {
   int x = c->x;
   int y = c->y;
@@ -466,22 +519,23 @@ static void emit_texquad(float *v, const ps3_rsx2d_cmd *c)
   float fr = (float)((c->color >> 16) & 0xff) / 255.0f;
   float fg = (float)((c->color >> 8) & 0xff) / 255.0f;
   float fb = (float)(c->color & 0xff) / 255.0f;
+  float fa = use_alpha ? (float)((c->color >> 24) & 0xff) / 255.0f : 1.0f;
   float u0 = (float)c->u0 / (float)PS3_RSX2D_UV_SCALE;
   float v0 = (float)c->v0 / (float)PS3_RSX2D_UV_SCALE;
   float u1 = (float)c->u1 / (float)PS3_RSX2D_UV_SCALE;
   float v1 = (float)c->v1 / (float)PS3_RSX2D_UV_SCALE;
 
-  v[0] = l; v[1] = t; v[2] = 0.0f; v[3] = fr; v[4] = fg; v[5] = fb; v[6] = 1.0f; v[7] = u0; v[8] = v0;
-  v[9] = r; v[10] = t; v[11] = 0.0f; v[12] = fr; v[13] = fg; v[14] = fb; v[15] = 1.0f; v[16] = u1; v[17] = v0;
-  v[18] = r; v[19] = b; v[20] = 0.0f; v[21] = fr; v[22] = fg; v[23] = fb; v[24] = 1.0f; v[25] = u1; v[26] = v1;
-  v[27] = l; v[28] = b; v[29] = 0.0f; v[30] = fr; v[31] = fg; v[32] = fb; v[33] = 1.0f; v[34] = u0; v[35] = v1;
+  v[0] = l; v[1] = t; v[2] = 0.0f; v[3] = fr; v[4] = fg; v[5] = fb; v[6] = fa; v[7] = u0; v[8] = v0;
+  v[9] = r; v[10] = t; v[11] = 0.0f; v[12] = fr; v[13] = fg; v[14] = fb; v[15] = fa; v[16] = u1; v[17] = v0;
+  v[18] = r; v[19] = b; v[20] = 0.0f; v[21] = fr; v[22] = fg; v[23] = fb; v[24] = fa; v[25] = u1; v[26] = v1;
+  v[27] = l; v[28] = b; v[29] = 0.0f; v[30] = fr; v[31] = fg; v[32] = fb; v[33] = fa; v[34] = u0; v[35] = v1;
 }
 
-/* Load one of the two atlases into the shared texture unit and set the
- * sampler/blend state both textured passes use. The unit index, shader pair
- * and blend equation are identical for the sprite and UI atlases, so the
- * second pass differs only in which texture and which vertex array it binds. */
-static void tex_pass_begin(void *mem, u32 offset, int tw, int th)
+/* Load one of the two atlases into the shared texture unit and bind the
+ * fragment program for the pass. Blend state is left to the caller: the
+ * sprite pass and the UI pass do not blend the same way. */
+static void tex_pass_begin(void *mem, u32 offset, int tw, int th,
+                           rsxFragmentProgram *fp, u32 fp_offset)
 {
   gcmTexture tex;
 
@@ -521,13 +575,14 @@ static void tex_pass_begin(void *mem, u32 offset, int tw, int th)
   rsxSetBlendEnable(g_ctx, GCM_TRUE);
 
   rsxLoadVertexProgram(g_ctx, g_tex_vp, g_tex_vp_ucode);
-  rsxLoadFragmentProgramLocation(g_ctx, g_tex_fp, g_tex_fp_offset, GCM_LOCATION_RSX);
+  rsxLoadFragmentProgramLocation(g_ctx, fp, fp_offset, GCM_LOCATION_RSX);
 
   rsxInvalidateTextureCache(g_ctx, GCM_INVALIDATE_TEXTURE);
 }
 
-/* Bind one of the textured passes' vertex arrays and issue the draw. */
-static void tex_pass_draw(void *verts, int quads)
+/* Bind one of the textured passes' vertex arrays and issue the draw for
+ * quads [first_quad, first_quad + quads). */
+static void tex_pass_draw(void *verts, int first_quad, int quads)
 {
   u32 v_offset;
 
@@ -543,7 +598,7 @@ static void tex_pass_draw(void *verts, int quads)
                            v_offset + 7 * sizeof(float), PS3_RSX2D_TEX_FLOATS * sizeof(float),
                            2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
 
-  rsxDrawVertexArray(g_ctx, GCM_TYPE_QUADS, 0, quads * 4);
+  rsxDrawVertexArray(g_ctx, GCM_TYPE_QUADS, first_quad * 4, quads * 4);
   rsxInvalidateVertexCache(g_ctx);
 }
 
@@ -557,6 +612,9 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
   int blend_runs_n = 0;
   u16 blend_runs[PS3_RSX2D_MAX_BLEND_QUADS];
   u8 blend_run_a[PS3_RSX2D_MAX_BLEND_QUADS];
+  u16 ui_runs[PS3_RSX2D_MAX_TEX_QUADS];
+  u8 ui_run_a[PS3_RSX2D_MAX_TEX_QUADS];
+  int ui_runs_n = 0;
   u16 x = 0;
   u16 y = 0;
   u16 w = (u16)g_res_width;
@@ -593,12 +651,18 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
     } else if (commands[i].kind == PS3_RSX2D_CMD_TEXTURED_QUAD) {
       if (tex_count >= PS3_RSX2D_MAX_TEX_QUADS)
         continue;
-      emit_texquad((float *)g_tex_verts + tex_count * 4 * PS3_RSX2D_TEX_FLOATS, &commands[i]);
+      emit_texquad((float *)g_tex_verts + tex_count * 4 * PS3_RSX2D_TEX_FLOATS, &commands[i], 0);
       tex_count++;
     } else if (commands[i].kind == PS3_RSX2D_CMD_TEXTURED_QUAD_UI) {
+      u8 a = (u8)((commands[i].color >> 24) & 0xffu);
       if (ui_count >= PS3_RSX2D_MAX_TEX_QUADS)
         continue;
-      emit_texquad((float *)g_ui_verts + ui_count * 4 * PS3_RSX2D_TEX_FLOATS, &commands[i]);
+      emit_texquad((float *)g_ui_verts + ui_count * 4 * PS3_RSX2D_TEX_FLOATS, &commands[i], 1);
+      if (ui_runs_n == 0 || a != ui_run_a[ui_runs_n - 1]) {
+        ui_runs[ui_runs_n] = (u16)ui_count;
+        ui_run_a[ui_runs_n] = a;
+        ui_runs_n++;
+      }
       ui_count++;
     }
   }
@@ -679,8 +743,12 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
   }
 
   if (tex_count > 0 && g_tex_mem != NULL && g_tex_w > 0 && g_tex_h > 0) {
-    tex_pass_begin(g_tex_mem, g_tex_offset, g_tex_w, g_tex_h);
-    tex_pass_draw(g_tex_verts, tex_count);
+    tex_pass_begin(g_tex_mem, g_tex_offset, g_tex_w, g_tex_h, g_tex_fp, g_tex_fp_offset);
+    rsxSetBlendFunc(g_ctx, GCM_SRC_ALPHA, GCM_ONE_MINUS_SRC_ALPHA, GCM_SRC_ALPHA,
+                    GCM_ONE_MINUS_SRC_ALPHA);
+    rsxSetBlendEquation(g_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+    rsxSetBlendEnable(g_ctx, GCM_TRUE);
+    tex_pass_draw(g_tex_verts, 0, tex_count);
     rsxSetBlendEnable(g_ctx, GCM_FALSE);
   }
 
@@ -688,8 +756,27 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
    * the scene's sprites. Reloading texture unit 0 is what switches which
    * atlas the very same shader samples. */
   if (ui_count > 0 && g_ui_mem != NULL && g_ui_w > 0 && g_ui_h > 0) {
-    tex_pass_begin(g_ui_mem, g_ui_offset, g_ui_w, g_ui_h);
-    tex_pass_draw(g_ui_verts, ui_count);
+    int k;
+
+    tex_pass_begin(g_ui_mem, g_ui_offset, g_ui_w, g_ui_h, g_texui_fp, g_texui_fp_offset);
+    /* The cutout comes from the fragment program, which drops texels below
+     * half alpha. The command alpha can then ride the blend constant, the
+     * one source of transparency RPCS3 honours on the display buffer: the
+     * documented SRC_ALPHA trap would make every texel opaque. */
+    for (k = 0; k < ui_runs_n; k++) {
+      int start = ui_runs[k];
+      int n_quads = ((k + 1 < ui_runs_n) ? ui_runs[k + 1] : ui_count) - start;
+      u32 ca = (u32)ui_run_a[k] << 24;
+
+      if (n_quads <= 0 || ca == 0u)
+        continue;
+      rsxSetBlendColor(g_ctx, ca, ca);
+      rsxSetBlendFunc(g_ctx, GCM_CONSTANT_ALPHA, GCM_ONE_MINUS_CONSTANT_ALPHA,
+                      GCM_CONSTANT_ALPHA, GCM_ONE_MINUS_CONSTANT_ALPHA);
+      rsxSetBlendEquation(g_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+      rsxSetBlendEnable(g_ctx, GCM_TRUE);
+      tex_pass_draw(g_ui_verts, start, n_quads);
+    }
     rsxSetBlendEnable(g_ctx, GCM_FALSE);
   }
 

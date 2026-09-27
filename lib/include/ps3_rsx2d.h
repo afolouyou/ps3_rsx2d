@@ -25,6 +25,20 @@
  * texture unit 0, just reloaded between draws, so there is no new pipeline
  * state and no extra sampler setup cost per frame.
  *
+ * Alpha differs between the two textured kinds on purpose. TEXTURED_QUAD is
+ * always fully opaque, whatever the alpha byte of the command color, so a
+ * caller can pass a bare 0xRRGGBB color. TEXTURED_QUAD_UI honors that alpha
+ * byte (0xAARRGGBB), which is what lets a white-on-alpha icon sheet be tinted
+ * and faded per quad. RGB is a tint multiplier in both.
+ *
+ * How TEXTURED_QUAD_UI gets that alpha, because it is not the obvious thing:
+ * the shape comes from a shader `discard` (shaders/texui.fcg, the UI pass's
+ * own fragment program) and the alpha byte rides the same blend constant
+ * NV4097_SET_BLEND_COLOR that BLEND_RECT uses -- one draw per distinct alpha
+ * byte. Both are needed: RPCS3 ignores the fragment alpha with SRC_ALPHA, so
+ * neither a vertex alpha nor a texture alpha can cut a shape or fade a quad.
+ * The consequence is a hard 1-bit cutout edge rather than an antialiased one.
+ *
  * NOTE: constant-color blending is used for BLEND_RECT because some emulator
  * paths (RPCS3) ignore the fragment alpha with SRC_ALPHA factors on the
  * display-buffer surface; NV4097_SET_BLEND_COLOR is packed 0xAARRGGBB and

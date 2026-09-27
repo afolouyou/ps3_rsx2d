@@ -1,5 +1,7 @@
 /* rsx2d UI layer: primitives and text as ps3_rsx2d commands. See
  * ps3_rsx2d_ui.h for the contract. */
+#include <stddef.h>
+
 #include "ps3_rsx2d.h"
 #include "ps3_rsx2d_ui.h"
 #include "ps3_rsx2d_font.h"
@@ -36,6 +38,25 @@ int ps3_rsx2d_ui_blend(ps3_rsx2d_cmd *cmds, int i, int max,
   cmds[i].w = w;
   cmds[i].h = h;
   cmds[i].u0 = cmds[i].v0 = cmds[i].u1 = cmds[i].v1 = 0;
+  cmds[i].color = argb;
+  return i + 1;
+}
+
+int ps3_rsx2d_ui_icon(ps3_rsx2d_cmd *cmds, int i, int max,
+                      int x, int y, int w, int h,
+                      const uint16_t *uv, uint32_t argb)
+{
+  if (i >= max || w <= 0 || h <= 0 || uv == NULL)
+    return i;
+  cmds[i].kind = PS3_RSX2D_CMD_TEXTURED_QUAD_UI;
+  cmds[i].x = x;
+  cmds[i].y = y;
+  cmds[i].w = w;
+  cmds[i].h = h;
+  cmds[i].u0 = uv[0];
+  cmds[i].v0 = uv[1];
+  cmds[i].u1 = uv[2];
+  cmds[i].v1 = uv[3];
   cmds[i].color = argb;
   return i + 1;
 }

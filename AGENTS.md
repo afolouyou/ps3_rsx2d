@@ -106,6 +106,34 @@ checkerboard (`#109AC4` / `#115704`) from `make_checker`.
   over a scene sprite shows only UI-atlas pixels (no checkerboard bleed), and
   a half-UV UI quad shows the matching atlas quadrant. A pass whose texture
   was never set is skipped, same as `TEXTURED_QUAD` before `set_texture()`.
+  **That smoke used an all-opaque quadrant atlas, so it proved the slot and the
+  UVs but said nothing about alpha** — the first shaped (white-on-alpha) sheet
+  rendered as solid white squares. When touching this pass, probe with a sheet
+  that has real alpha, not an opaque one.
+- **`TEXTURED_QUAD_UI` is the alpha-cutout kind; `TEXTURED_QUAD` is opaque.**
+  `emit_texquad()` takes a `use_alpha` flag: the sprite pass passes 0 and pins
+  the vertex alpha to 1.0f, the UI pass passes 1 and uses the alpha byte of
+  `cmd->color` (0xAARRGGBB). The split is deliberate and backward compatible —
+  the scene sprite callers pass a bare `0xRRGGBB` and would go fully transparent
+  if the sprite pass suddenly honored alpha, so the new kind was given the
+  meaningful semantics instead of re-validating the old one. RGB is a tint
+  multiplier in both (`shaders/tex.fcg` is `oColor = texel * color`), so a
+  white-on-alpha icon sheet is tinted entirely from the command color.
+- **The UI cutout is a shader discard, and the UI fade is a blend constant.**
+  Because `SRC_ALPHA` is a trap on RPCS3 (bullet below), a UI quad gets its
+  shape from a *second* fragment program, `shaders/texui.fcg` — byte-identical
+  to `tex.fcg` plus `if (texel.a < 0.5f) discard;` — so the shape comes from the
+  shader, not the blender. The command alpha then rides
+  `NV4097_SET_BLEND_COLOR` as `GCM_CONSTANT_ALPHA`/
+  `GCM_ONE_MINUS_CONSTANT_ALPHA`, grouped into one draw per distinct alpha byte
+  exactly like `BLEND_RECT`. Both programs stay resident for the life of the
+  context because one frame uses each. There is no hardware alpha-test path:
+  ps3dev has no `rsxSetAlphaFunc`, only the raw `NV40TCL_n_*` registers, so a
+  shader discard is the portable choice. The cutout is therefore a hard 1-bit
+  edge, not an antialiased one — the right trade for crisp XMB-style icons.
+  Cross-check that pins it down on RPCS3: an icon at command alpha `0xc0` over
+  the dark panel peaks at 203px, matching `0.25*40 + 0.75*255` for a constant
+  alpha of 0.75. A `SRC_ALPHA` draw would have peaked at a flat 255.
 - **Blue-quad alpha is real, SRC_ALPHA is a trap on RPCS3.** The display-buffer
   surface in RPCS3 ignores the fragment alpha with `SRC_ALPHA` factors — output
   comes out fully opaque no matter the alpha (vertex color, shader constant, or
@@ -165,17 +193,20 @@ checkerboard (`#109AC4` / `#115704`) from `make_checker`.
 ### Shaders
 
 Sources live in `shaders/` (`rect.vcg|fcg` for the two solid-color passes,
-`tex.vcg|fcg` for the sprite pass) and are compiled by `tools/gen_shaders.py`
+`tex.vcg|fcg` for the sprite pass, `texui.fcg` for the UI pass) and are compiled
+by `tools/gen_shaders.py`
 (`CGCOMP=/opt/ps3dev/bin/cgcomp tools/gen_shaders.py`), which emits the
-`lib/src/{color,tex}_{vpo,fpo}.h` headers. cgcomp **takes the output path as a
+`lib/src/{color,tex,texui}_{vpo,fpo}.h` headers. cgcomp **takes the output path as a
 positional argument** (`-v src.vcg out.vpo`, `-f src.fcg out.fpo`); `-o` exits 0
 and silently writes nothing. `cgcomp -d <src> <out>` dumps the NV assembly to
 `<out>.dump`. Cg conventions used here: inputs named `position` (float3:
 POSITION), `color` (float4: COLOR0), `texcoord` (float2: TEXCOORD0), fragment
 `uniform sampler2D texture`, output `oColor : COLOR0`, fp40/vp40 profiles.
+`discard` compiles fine on this cgcomp (`texui.fcg` is 176 bytes).
 After regenerating a header, update the `PS3_RSX2D_*_WORDS` macros in
-`lib/src/ps3_rsx2d.c` to `((<py_bytes> + 3u) / 4u)` — sizes are 160/80/192/128
-for rect_vp/rect_fp/tex_vp/tex_fp.
+`lib/src/ps3_rsx2d.c` to `((<py_bytes> + 3u) / 4u)` — sizes are
+160/80/192/128/176 for rect_vp/rect_fp/tex_vp/tex_fp/texui_fp. Those blob
+arrays are sized with zero slack, so a stale macro is a buffer overflow.
 
 ## Sample input
 

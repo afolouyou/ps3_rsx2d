@@ -1,0 +1,12 @@
+void main(float4 color : COLOR0,
+          float2 texcoord : TEXCOORD0,
+
+          uniform sampler2D texture,
+
+          out float4 oColor : COLOR0)
+{
+  float4 texel = tex2D(texture, texcoord);
+  if (texel.a < 0.5f)
+    discard;
+  oColor = texel * color;
+}
