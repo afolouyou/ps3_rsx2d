@@ -38,12 +38,24 @@ sysPrxId sysPrxLoadModule(const char *path, sysPrxFlags flags, sysPrxLoadModuleO
 s32 sysPrxStartModule(sysPrxId id, size_t args, void *argp, s32 *modres, sysPrxFlags flags, sysPrxStartModuleOption *opt);
 s32 sysPrxStopModule(sysPrxId id, size_t args, void *argp, s32 *modres, sysPrxFlags flags, sysPrxStartModuleOption *opt);
 sysPrxId sysPrxUnloadModule(sysPrxId id, sysPrxFlags flags, sysPrxLoadModuleOption *opt);
+s32 sysPrxGetModuleList(sysPrxFlags flags, sysPrxModuleList *list);
+s32 sysPrxGetModuleInfo(sysPrxId id, sysPrxFlags flags, sysPrxModuleInfo *info);
 
 #include "ps3_rsx2d.h"
 #include "ps3_rsx2d_ui.h"
 #include "rsx2d_overlay.h"
+#include "rsx2d_vsh.h"
+#include "rsx2d_hook.h"
 #include "quickmenu.h"
 
+/* Phase-6 victim ABI: rsx2d_vsh_api floor (module_start checks >= 0x88)
+ * plus a 64-byte CellPadData scratch and the pad-entered counter. */
+typedef struct rsx2d_victim_api {
+  rsx2d_vsh_api vsh;
+  uint8_t padbuf[64];   /* +0x40 scratch for cellPadGetData result */
+  uint64_t pad_calls;   /* +0x80 total pad loads entered (diagnostic) */
+} rsx2d_victim_api;
+#define RSX2D_VICTIM_API_SIZE (0x88u)
 
 #define MAX_BUFFERS 2
 #define MAX_COMMANDS 8192
@@ -250,6 +262,145 @@ static int selftest(uint16_t width, uint16_t height)
 }
 
 /* ---------------------------------------------------------------------
+ * Phase-6 hook-payload host side. The payload only patches/removes import
+ * cells once it is given their addresses; resolving the CELL ADDRESSES is
+ * this host's job. It parses every loaded module's .lib.stub import
+ * records (the classic 44-byte record, fnid/cell arrays in loader order)
+ * and matches the wanted NIDs below. The very mechanism a webMAN game
+ * plugin uses against Split/Second's EBOOT.
+ * ------------------------------------------------------------------ */
+struct rsx2d_hook_want {
+  uint32_t fnid;   /* target function NID   */
+  unsigned slot;   /* api->cells index      */
+};
+
+static const struct rsx2d_hook_want hook_want[RSX2D_HOOK_MAX_CELLS] = {
+  { 0xdc09357eu, 0 }, /* cellGcmSetFlip         (every ps3_rsx2d_flip)  */
+  { 0xa53d12aeu, 1 }, /* cellGcmSetDisplayBuffer (fb setup)             */
+  { 0xacee8542u, 2 }, /* cellGcmSetFlipImmediate (Split/Second surface)  */
+  { 0x8b72cda1u, 3 }, /* cellPadGetData          (every read_pad)       */
+};
+
+struct rsx2d_libstub_rec {
+  uint8_t size;
+  uint8_t unk0;
+  uint16_t version;
+  uint16_t attributes;
+  uint16_t num_func;
+  uint16_t num_var;
+  uint16_t num_tlsvar;
+  uint8_t info_hash;
+  uint8_t info_tlshash;
+  uint16_t unk1;
+  uint32_t libname;
+  uint32_t fnids_ptr;
+  uint32_t cells_ptr;
+  uint32_t reserved;
+  uint32_t pad[4];
+};
+
+/* Scan one module's address span for import records matching our NIDs.
+ * On a match the cell address (cells array elements are 4-byte pointers,
+ * one per FNID, in loader order) lands in api->cells[slot].cell_addr. */
+static int hook_scan_module(rsx2d_hook_api *api, uint64_t span_lo,
+                            uint64_t span_hi, const sysPrxSegmentInfo *segs,
+                            unsigned nsegs)
+{
+  unsigned s, i;
+  unsigned want_left = 0;
+
+  for (i = 0; i < RSX2D_HOOK_MAX_CELLS; i++)
+    if (api->cells[i].cell_addr == 0)
+      want_left++;
+
+  for (s = 0; s < nsegs && want_left; s++) {
+    uint64_t p = segs[s].base;
+    uint64_t end = p + segs[s].memsize;
+
+    /* Import records and stub cells always live with the module's code and
+     * data, never inside a huge arena mapping; refusing to chew through a
+     * multi-MB span keeps this scan bounded. */
+    if (segs[s].memsize > 0x80000u || p > end)
+      continue;
+
+    for (; p + sizeof(struct rsx2d_libstub_rec) <= end; p += 4) {
+      struct rsx2d_libstub_rec rec;
+      unsigned f;
+      uint32_t fnid;
+
+      memcpy(&rec, (const void *)(uintptr_t)p, sizeof(rec));
+      if (rec.size != 44 || rec.num_func < 1 || rec.num_func > 64 ||
+          rec.num_var > 16 || rec.num_tlsvar > 4 ||
+          (rec.attributes & 0x00ffu) != 0x0009u)
+        continue;
+      if ((uint64_t)rec.fnids_ptr < span_lo || (uint64_t)rec.fnids_ptr > span_hi ||
+          (uint64_t)rec.cells_ptr < span_lo || (uint64_t)rec.cells_ptr > span_hi ||
+          (rec.fnids_ptr & 3) || (rec.cells_ptr & 3))
+        continue;
+
+      for (f = 0; f < rec.num_func && want_left; f++) {
+        fnid = *(const uint32_t *)(uintptr_t)(rec.fnids_ptr + 4 * f);
+        unsigned w;
+
+        for (w = 0; w < RSX2D_HOOK_MAX_CELLS; w++) {
+          if (api->cells[w].cell_addr == 0 &&
+              fnid == hook_want[w].fnid) {
+            api->cells[w].cell_addr = rec.cells_ptr + 4 * f;
+            api->cells[w].fnid = fnid;
+            want_left--;
+            break;
+          }
+        }
+      }
+    }
+  }
+  return RSX2D_HOOK_MAX_CELLS - want_left;
+}
+
+/* Enumerate loaded modules, resolve the wanted cells. Returns filled count. */
+static int hook_resolve_cells(rsx2d_hook_api *api)
+{
+  sysPrxId ids[128];
+  sysPrxModuleList list;
+  unsigned m, filled = 0;
+
+  memset(&list, 0, sizeof(list));
+  list.size = sizeof(list);
+  list.max = 128;
+  list.idlist = (sysPrxUserPprxId)(uintptr_t)ids;
+  if (sysPrxGetModuleList(0, &list) != 0)
+    return 0;
+
+  for (m = 0; m < list.count && filled < RSX2D_HOOK_MAX_CELLS; m++) {
+    sysPrxSegmentInfo segs[32];
+    sysPrxModuleInfo info;
+    uint64_t span_lo = 0xffffffffffffffffULL, span_hi = 0;
+    unsigned s, n;
+
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    info.segments = (sysPrxUserSegmentVector)(uintptr_t)segs;
+    info.segments_num = 32;
+    if (sysPrxGetModuleInfo(ids[m], 0, &info) != 0)
+      continue;
+
+    n = (info.segments_num < 32) ? info.segments_num : 32;
+    for (s = 0; s < n; s++) {
+      uint64_t lo = segs[s].base;
+      uint64_t hi = lo + segs[s].memsize;
+      if (lo < span_lo)
+        span_lo = lo;
+      if (hi > span_hi)
+        span_hi = hi;
+    }
+    if (span_lo >= span_hi)
+      continue;
+    filled = (unsigned)hook_scan_module(api, span_lo, span_hi, segs, n);
+  }
+  return (int)filled;
+}
+
+/* ---------------------------------------------------------------------
  * Quick Menu v2 item table. Rows are the PS3-realistic list agreed for the
  * UI; states are honest for the RPCS3 harness (every PSN-backed service
  * reports UNAVAILABLE, the two hardware-only ones MOCK). Customize drives
@@ -408,8 +559,20 @@ int main(s32 argc, const char *argv[])
   rsx2d_overlay_api overlay_api;
   char prx_state[64];
   sysPrxId prx_id = 0;
+  rsx2d_vsh_api vsh_api;
+  char vsh_state[64];
+  sysPrxId vsh_id = 0;
+  rsx2d_hook_api hook_api;
+  char hook_state[64];
+  sysPrxId hook_id = 0;
+  rsx2d_victim_api victim_api;
+  char victim_state[64];
+  sysPrxId victim_id = 0;
 
   prx_state[0] = '\0';
+  vsh_state[0] = '\0';
+  hook_state[0] = '\0';
+  victim_state[0] = '\0';
 
   /* System truth the menu reflects: which of X/O is the enter button (feeds
    * the X/O-adaptive hints and the Quit Game confirm glyph), the console
@@ -490,6 +653,135 @@ int main(s32 argc, const char *argv[])
   if (prx_state[0] != '\0')
     fprintf(stderr, "[PRX] %s\n", prx_state);
 
+  /* Phase-5 VSH plugin candidate (AGENTS.md tier 5): the module owns a
+   * resident PPU thread running raw lv2 syscalls. Load+start it, then
+   * prove the thread executes concurrently by watching its heartbeat
+   * tick counter advance across a short sleep on our own thread. */
+  {
+    int rc, modres = 0;
+
+    vsh_id = sysPrxLoadModule("/app_home/rsx2d_vsh.fake.sprx", 0, NULL);
+    if (vsh_id < 0) {
+      snprintf(vsh_state, sizeof(vsh_state), "VSH load rc=%d", (int)vsh_id);
+      vsh_id = 0;
+    } else {
+      rc = sysPrxStartModule(vsh_id, sizeof(vsh_api), &vsh_api, &modres,
+                             0, NULL);
+      if (rc != 0 || modres != 0 || vsh_api.magic != RSX2D_VSH_MAGIC ||
+          vsh_api.abi_version != RSX2D_VSH_ABI_VERSION ||
+          vsh_api.started != 1 || vsh_api.thread_created != 1) {
+        snprintf(vsh_state, sizeof(vsh_state),
+                 "VSH start rc=%d res=%d magic=%08x tc=%u ticks=%llu", rc,
+                 modres, (unsigned)vsh_api.magic,
+                 (unsigned)vsh_api.thread_created,
+                 (unsigned long long)vsh_api.ticks);
+      } else {
+        unsigned long long t0 = (unsigned long long)vsh_api.ticks;
+        unsigned long long t1;
+
+        sysUsleep(30000); /* give the module thread real cycles */
+        t1 = (unsigned long long)vsh_api.ticks;
+        if (t1 > t0)
+          snprintf(vsh_state, sizeof(vsh_state),
+                   "VSH OK thread=%llu ticks=%llu",
+                   (unsigned long long)vsh_api.thread_id, t1);
+        else
+          snprintf(vsh_state, sizeof(vsh_state),
+                   "VSH thread stalled ticks=%llu", t1);
+      }
+    }
+  }
+
+  if (vsh_state[0] != '\0')
+    fprintf(stderr, "[VSH] %s\n", vsh_state);
+
+  /* Phase-6 victim: the import-cell TARGET module (Split/Second stand-in).
+   * On RPCS3 the host's own SELF imports are not in sysPrxGetModuleList,
+   * so the hook needs a LISTABLE module with the same import anatomy that
+   * a game EBOOT has. Load it here (loader resolves its cells); it is
+   * STARTED only after the hook installed its patches. */
+  {
+    victim_id = sysPrxLoadModule("/app_home/rsx2d_victim.fake.sprx", 0, NULL);
+    if (victim_id < 0) {
+      snprintf(victim_state, sizeof(victim_state), "VICTIM load rc=%d",
+               (int)victim_id);
+      victim_id = 0;
+    } else {
+      snprintf(victim_state, sizeof(victim_state), "VICTIM loaded id=%#x",
+               (unsigned)victim_id);
+    }
+  }
+  if (victim_state[0] != '\0')
+    fprintf(stderr, "[VM] %s\n", victim_state);
+
+  /* Phase-6 hook payload (AGENTS.md tier 6): resolve the address of the
+   * import CELLS for the functions we want to chain (record scan by NID,
+   * above), hand them to the payload, and let it patch+chain. The cells
+   * live in the victim module (and, for later real use, the game EBOOT),
+   * the same anatomy a commercial game's EBOOT has, so this proves the
+   * mechanism that later targets Split/Second. */
+  {
+    int rc, modres = 0;
+    int found;
+
+    hook_id = sysPrxLoadModule("/app_home/rsx2d_hook.fake.sprx", 0, NULL);
+    if (hook_id < 0) {
+      snprintf(hook_state, sizeof(hook_state), "HOOK load rc=%d",
+               (int)hook_id);
+      hook_id = 0;
+    } else {
+      memset(&hook_api, 0, sizeof(hook_api));
+      found = hook_resolve_cells(&hook_api);
+      if (found > 0) {
+        rc = sysPrxStartModule(hook_id, sizeof(hook_api), &hook_api,
+                               &modres, 0, NULL);
+        if (rc != 0 || modres != 0 ||
+            hook_api.magic != RSX2D_HOOK_MAGIC ||
+            hook_api.abi_version != RSX2D_HOOK_ABI_VERSION ||
+            hook_api.installed != (uint32_t)found) {
+          snprintf(hook_state, sizeof(hook_state),
+                   "HOOK start rc=%d res=%d magic=%08x n=%d inst=%u", rc,
+                   modres, (unsigned)hook_api.magic, found,
+                   (unsigned)hook_api.installed);
+        } else {
+          snprintf(hook_state, sizeof(hook_state),
+                   "HOOK OK installed=%u", (unsigned)hook_api.installed);
+        }
+      } else {
+        snprintf(hook_state, sizeof(hook_state), "HOOK scan found=0");
+        sysPrxUnloadModule(hook_id, 0, NULL);
+        hook_id = 0;
+      }
+    }
+  }
+
+  if (hook_state[0] != '\0')
+    fprintf(stderr, "[HOOK] %s\n", hook_state);
+
+  /* Now that the hook owns the cells, start the victim's pad thread: every
+   * cellPadGetData it takes now runs patch -> trampoline -> chain. */
+  if (victim_id > 0) {
+    int modres = 0;
+    int rc;
+
+    memset(&victim_api, 0, sizeof(victim_api));
+    rc = sysPrxStartModule(victim_id, sizeof(victim_api), &victim_api,
+                           &modres, 0, NULL);
+    if (rc != 0 || modres != 0 ||
+        victim_api.vsh.magic != RSX2D_VSH_MAGIC ||
+        victim_api.vsh.abi_version != RSX2D_VSH_ABI_VERSION ||
+        !victim_api.vsh.thread_created) {
+      snprintf(victim_state, sizeof(victim_state),
+               "VICTIM start rc=%d res=%d magic=%08x thr=%u", rc, modres,
+               (unsigned)victim_api.vsh.magic,
+               (unsigned)victim_api.vsh.thread_created);
+    } else {
+      snprintf(victim_state, sizeof(victim_state),
+               "VICTIM OK thr=%llu", (unsigned long long)victim_api.vsh.thread_id);
+    }
+  }
+  if (victim_state[0] != '\0')
+    fprintf(stderr, "[VM] %s\n", victim_state);
 
   if (!ps3_rsx2d_get_resolution(&width, &height)) {
     fprintf(stderr, "rsx2d: no resolution\n");
@@ -704,8 +996,8 @@ int main(s32 argc, const char *argv[])
       int us = 1;
       int lw;
 
-      snprintf(label, sizeof(label), "rsx2d sample - %s events=%lu %s",
-               state, g_sys_events, prx_state);
+      snprintf(label, sizeof(label), "rsx2d sample - %s events=%lu %s %s",
+               state, g_sys_events, prx_state, vsh_state);
       lw = ps3_rsx2d_ui_text_width(label, us);
       count = ps3_rsx2d_ui_text(cmds, count, MAX_COMMANDS,
                                 (int)width - 92 - lw, 14, label, us,
@@ -725,10 +1017,52 @@ int main(s32 argc, const char *argv[])
 
   ioPadEnd();
   sysUtilUnregisterCallback(SYSUTIL_EVENT_SLOT0);
+  if (hook_id > 0) {
+    int modres = 0;
+    unsigned flips = (unsigned)hook_api.cells[0].calls;
+    unsigned disp = (unsigned)hook_api.cells[1].calls;
+    unsigned ctx = (unsigned)hook_api.ctx_gcm;
+    unsigned pad = (unsigned)hook_api.cells[3].calls;
+    sysPrxStopModule(hook_id, sizeof(hook_api), &hook_api, &modres, 0, NULL);
+    sysPrxUnloadModule(hook_id, 0, NULL);
+    fprintf(stderr,
+            "[HOOK] stop res=%d inst=%u ctx=%08x flip=%u disp=%u pad=%u\n",
+            modres, (unsigned)hook_api.installed, ctx, flips, disp, pad);
+  }
+  if (victim_id > 0) {
+    int modres = 0;
+    unsigned pad_entered = (unsigned)victim_api.pad_calls;
+    victim_api.vsh.reserved |= RSX2D_VSH_FLAG_STOP_REQUEST;
+    for (int wait = 0; wait < 2000 && victim_api.vsh.thread_id != 0; wait++)
+      sysUsleep(1000);
+    sysPrxStopModule(victim_id, sizeof(victim_api), &victim_api, &modres,
+                     0, NULL);
+    sysPrxUnloadModule(victim_id, 0, NULL);
+    fprintf(stderr, "[VM] stop res=%d thr=%llu pad_in=%u\n", modres,
+            (unsigned long long)victim_api.vsh.thread_id, pad_entered);
+  }
   if (prx_id > 0) {
     int modres = 0;
     sysPrxStopModule(prx_id, 0, NULL, &modres, 0, NULL);
     sysPrxUnloadModule(prx_id, 0, NULL);
+  }
+  if (vsh_id > 0) {
+    int modres = 0;
+    /* Deterministic drain (RPCS3 runs _sys_prx_stop_module + unload back to
+     * back and ignores a module's live sub-threads; its HLE join returns
+     * without waiting, so the thread can be resumed into already-freed
+     * module code). Raise the module's own halt bit -- exactly what
+     * module_stop sets too -- and wait on the HOST side until the thread
+     * has cleared thread_id (i.e. is inside sys_ppu_thread_exit) before
+     * asking the loader to stop/unload anything. */
+    vsh_api.reserved |= RSX2D_VSH_FLAG_STOP_REQUEST;
+    for (int wait = 0; wait < 2000 && vsh_api.thread_id != 0; wait++)
+      sysUsleep(1000);
+    sysPrxStopModule(vsh_id, sizeof(vsh_api), &vsh_api, &modres, 0, NULL);
+    sysPrxUnloadModule(vsh_id, 0, NULL);
+    fprintf(stderr, "[VSH] stop res=%d started=%u ticks=%llu\n", modres,
+            (unsigned)vsh_api.started,
+            (unsigned long long)vsh_api.ticks);
   }
   ps3_rsx2d_clear_texture();
   ps3_rsx2d_shutdown();

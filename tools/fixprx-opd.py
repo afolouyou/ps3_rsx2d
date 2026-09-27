@@ -94,10 +94,14 @@ def main():
         for i, s in sh.items():
             if names[i] == needle:
                 return i, s
-        sys.exit("section %r not found" % needle)
+        return None, None
 
     opd_id, opd = find_section(".opd")
     rela_id, rela = find_section(".rela.opd")
+    if opd is None or rela is None:
+        print("fixprx-opd: no .opd/.rela.opd in %s (nothing to compact)"
+              % path)
+        return
 
     R_ADDR32 = 1
     R_ADDR64 = 0x26
@@ -154,13 +158,28 @@ def main():
         entsiz = 24
     else:
         entsiz = 16
-    for i in range(symtab["size"] // entsiz):
+
+    def sym_name_at(i):
         nameoff, value = sym_name(data, symtab["off"] + i * entsiz)
-        # prx-gen renames symbols (e.g. __lv2_toc_base -> "ab"), so match
-        # the well-known absolute value 0x8218 as well as the name.
-        if value == 0x8218:
+        strsec = sh[symtab["link"]]
+        if nameoff == 0:
+            return ""
+        o = data.index(b"\x00", strsec["off"] + nameoff)
+        return data[strsec["off"] + nameoff:o].decode()
+
+    for i in range(symtab["size"] // entsiz):
+        if sym_name_at(i) in ("__lv2_toc_base", "ab"):
             tocsym = i
             break
+    if tocsym is None:
+        # Fallback: pre-prx-gen ELF lays out liblv2's dot-toc at 0x8218
+        # (and prx-gen renames the symbol to "ab"). Use the absolute only
+        # when no toc symbol was found by name.
+        for i in range(symtab["size"] // entsiz):
+            nameoff, value = sym_name(data, symtab["off"] + i * entsiz)
+            if value == 0x8218:
+                tocsym = i
+                break
     if tocsym is None:
         sys.exit("__lv2_toc_base (0x8218) not found in symbol table")
 
@@ -199,7 +218,12 @@ def main():
             converted += 1
 
     if not converted:
-        sys.exit("no PPC64 .opd blocks found in %s" % path)
+        # A module whose descriptors are already in fixed PPC32 inline
+        # form (pure-assembler module_start/module_stop) has no .opd
+        # blocks and nothing to compact: that is a pass, not an error.
+        print("fixprx-opd: no .opd blocks in %s (nothing to compact)"
+              % path)
+        return
 
     # Flush relocations back to the file.
     for i, (roff, rsym, rtype, radd) in enumerate(relocs):

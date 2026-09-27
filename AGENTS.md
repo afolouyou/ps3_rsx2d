@@ -245,3 +245,56 @@ Reference for tier 3-4 lives outside this repo:
 PS3DK is a Windows-first successor to PSL1GHT that installs to
 `$PS3DEV/ps3dk`; it has **no VSH headers and no `rsxInitFromContext`**, so it
 does not unlock cross-process by itself.
+
+## Phase 6 — import-cell hook payload (tier 5 done, tier 6 built)
+
+The repo already carries the pieces for the commercial-game overlay tier:
+
+- `payload/payload.c` — pure-asm loadable Lv-2 PRX (`rsx2d_hook.sprx`) that
+  patches **import cells** in a target module. Cell anatomy: each imported
+  function has a 4-byte cell in `.data` holding an OPD pointer `{code, toc}`;
+  the import stub does `lwz r12,cell; lwz r12,0(r12); lwz rtoc,4(r12); bctr`.
+  Rewriting the cell to point at an OPD whose [0] is our trampoline redirects
+  exactly one import, leak-free; the original is saved (`+0x08 saved`) for
+  restore/chaining. **Pure asm: no GOT/TOC reads, no TLS** (same reason as
+  `rsx2d_vsh.c`).
+- `sample/main.c` `hook_scan_module`/`hook_resolve_cells` — resolve the cells
+  from the module's `.lib.stub` records (44-byte records: size==44,
+  `attrs&0xff==0x0009`, `num_func` 1..64, `num_var`≤16, `num_tlsvar`≤4,
+  `fnids_ptr`/`cells_ptr` in-span and 4-aligned), matching FNIDs. Segment scan
+  **skips segments with `memsize > 0x80000`** or the resolve hangs inside
+  RPCS3's interpreter.
+- `victim/victim.c` — a stand-in for a game EBOOT with hand-written imports of
+  `cellGcmSys` (cellGcmSetFlip `0xdc09357e`, cellGcmSetDisplayBuffer
+  `0xa53d12ae`, cellGcmSetFlipImmediate `0xacee8542`), `sys_io` (cellPadGetData
+  `0x8b72cda1`) and `sysPrxForUser` (thread create/join), plus a resident pad
+  thread. Loaded *before* the hook, started *after* it, so its cells are already
+  resolved and listable (`sysPrxGetModuleList` on RPCS3 **excludes the SELF**).
+- ABI (`lib/include/rsx2d_hook.h`): `RSX2D_HOOK_SIZE` **0x64** =
+  `sizeof(rsx2d_hook_api)`; cells at `+0x20+16i` (`+0 cell_addr, +4 fnid, +8
+  saved, +12 calls`), `ctx_gcm` at `+0x1c`. `module_start` gate is
+  `cmpldi r3,0x60 / blt` + `cmpdi r4,0 / beq` + stores the **actual** size
+  passed — the gate is intentionally below `sizeof` so padding never trips it.
+  Do NOT tighten it to 0x64 blindly; host passes `sizeof(hook_api)`.
+
+**Validated 2026-09-26** (RPCS3 0.0.42-19931, harness): `[HOOK] HOOK OK
+installed=4` — all four cells patched; the victim's pad thread ran for the whole
+looping sample and every call went through the trampoline
+(`[HOOK] stop pad=9837` vs `[VM] stop pad_in=9839`), chained to the original
+RPCS3 `cellPadGetData` without a crash; `module_stop` restored (`inst=0`);
+zero access violations; process exited cleanly. The GCM slots stay installed but
+are never called in the harness (the victim only pads), so `ctx` capture and
+flip/disp counters are exercised only on real hardware — the trampoline asm is
+shared, so the mechanism is proven by the pad path.
+
+Known benign warts: RPCS3 logs `Unregistered function called (LR=0x3…)` when a
+module's resident thread is resumed one straggler instruction after unload at
+exit (the same race the deterministic drain handles — harmless, it happens while
+the process is already quitting).
+
+## Safety gates
+
+Keep hard bounds on command count, vertex count, texture size and framebuffer
+count. Progression: build → RPCS3 boot → basic render/input → alpha/texture →
+long stress runs → real hardware. Re-verify the histogram after every change to
+the render path; a silently blank framebuffer is the common failure here.

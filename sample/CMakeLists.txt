@@ -67,3 +67,42 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_overlay.fake.sprx
 add_custom_target(stage_rsx2d_overlay DEPENDS
   ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_overlay.fake.sprx)
 add_dependencies(rsx2d_sample_self stage_rsx2d_overlay)
+
+# Stage the Phase-5 VSH plugin candidate PRX into the sample dir too, so
+# the cooperative RPCS3 test can load it the same way as the overlay.
+set(_vsh_sprx ${CMAKE_BINARY_DIR}/vsh/rsx2d_vsh.fake.sprx)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_vsh.fake.sprx
+  COMMAND ${CMAKE_COMMAND} -E copy ${_vsh_sprx}
+          ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_vsh.fake.sprx
+  DEPENDS ${_vsh_sprx}
+  COMMENT "Stage VSH plugin PRX into sample dir"
+  VERBATIM)
+add_custom_target(stage_rsx2d_vsh DEPENDS
+  ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_vsh.fake.sprx)
+add_dependencies(rsx2d_sample_self stage_rsx2d_vsh)
+
+# Stage the Phase-6 hook payload PRX into the sample dir (same /app_home).
+set(_hook_sprx ${CMAKE_BINARY_DIR}/payload/rsx2d_hook.fake.sprx)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_hook.fake.sprx
+  COMMAND ${CMAKE_COMMAND} -E copy ${_hook_sprx}
+          ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_hook.fake.sprx
+  DEPENDS ${_hook_sprx}
+  COMMENT "Stage hook payload PRX into sample dir"
+  VERBATIM)
+add_custom_target(stage_rsx2d_hook DEPENDS
+  ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_hook.fake.sprx)
+add_dependencies(rsx2d_sample_self stage_rsx2d_hook)
+
+# Stage the Phase-6 victim PRX (import-cell TARGET module) into the sample
+# dir. It must be loaded BEFORE the hook resolves cells and started AFTER,
+# so the sample also stages it here.
+set(_victim_sprx ${CMAKE_BINARY_DIR}/victim/rsx2d_victim.fake.sprx)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_victim.fake.sprx
+  COMMAND ${CMAKE_COMMAND} -E copy ${_victim_sprx}
+          ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_victim.fake.sprx
+  DEPENDS ${_victim_sprx}
+  COMMENT "Stage victim PRX into sample dir"
+  VERBATIM)
+add_custom_target(stage_rsx2d_victim DEPENDS
+  ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_victim.fake.sprx)
+add_dependencies(rsx2d_sample_self stage_rsx2d_victim)

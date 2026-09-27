@@ -56,6 +56,9 @@ set(RSX2D_QUICKMENU_BINARY "${CMAKE_BINARY_DIR}/quickmenu"
 add_subdirectory(lib)
 add_subdirectory("${RSX2D_QUICKMENU_DIR}" "${RSX2D_QUICKMENU_BINARY}")
 add_subdirectory(overlay)
+add_subdirectory(vsh)
+add_subdirectory(victim)
+add_subdirectory(payload)
 add_subdirectory(sample)
 
 add_custom_target(install-local
