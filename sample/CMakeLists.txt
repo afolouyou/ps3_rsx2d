@@ -43,7 +43,6 @@ endif()
 add_executable(rsx2d_sample ${RSX2D_SAMPLE_SOURCES})
 target_include_directories(rsx2d_sample PRIVATE
   ${CMAKE_SOURCE_DIR}/lib/include
-  ${CMAKE_SOURCE_DIR}/lib/quickmenu
   ${PS3DEV}/ppu/include
   ${NIM_LIB})
 target_link_libraries(rsx2d_sample PRIVATE

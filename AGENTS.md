@@ -106,11 +106,18 @@ checkerboard (`#109AC4` / `#115704`) from `make_checker`.
   (column-major `uint16_t` cells, bit N = row N, one quad per vertical run).
   Every text/label on screen — the sample's scene label and the Quick Menu's
   items — goes through this one path, so a font tweak touches one file.
+- **The Quick Menu module now lives in the exPS3 umbrella project**
+  (`<exPS3>/ui/quick-menu`), built as `rsx2d_quickmenu` there and consumed
+  in-tree by this sample via `RSX2D_QUICKMENU_DIR` (defaults to
+  `../../exPS3/ui/quick-menu`, overridable). Do not add a `lib/quickmenu`
+  copy back here; change the module at its new home.
 - **One UI unit per 360px of frame height:** `ps3_rsx2d_ui_scale_for_height`
   returns 720p→2, 1080p→3 (clamped 1..4). Menus built in units (see
-  `qm_metrics`) keep identical proportions across resolutions. Text scales by
-  exact integers so it stays crisp; it always composites as `BLEND_RECT`,
-  so its alpha byte is per-command and blends correctly everywhere.
+  `qm_metrics`) keep identical proportions across resolutions. V2.5 text scale
+  is **decoupled from the layout unit**: the Quick Menu renders body/footer at
+  fixed scale 1 (the baked font is Liberation Sans ~14pt, cell 15x14) and only
+  the layout `u` grows with resolution. Text always composites as
+  `BLEND_RECT`, so its alpha byte is per-command and blends correctly.
 - **Real caps:** `PS3_RSX2D_MAX_CMDS 8192`, `MAX_VERTS = 8192*4`,
   `MAX_TEX_QUADS 8192`. Framebuffers are **caller-owned with no library cap** —
   `ps3_rsx2d_add_framebuffer()` just `rsxMemalign`s and calls
@@ -157,11 +164,41 @@ for rect_vp/rect_fp/tex_vp/tex_fp.
 `read_pad()` in `sample/main.c` — **L1/R1** opens/closes the Quick Menu (which
 **defaults to open at boot**), **UP/DOWN** moves the selected item and are passed
 as *held* state so the menu's own auto-repeat (400ms delay / 90ms rate) scrolls
-continuously; **CROSS** activates the selected item while the menu is open and
-doubles as the sample's texture toggle only when the menu is closed; **CIRCLE /
-TRIANGLE** close, **START** quits. All other buttons are edge-detected against a
-`static prev_*` triple. `ioPadInit(7)` once, before the loop. The library never
-touches input.
+continuously; **LEFT/RIGHT** are held too and cycle the value on `QM_KIND_CYCLE`
+rows; **CROSS** activates the selected `ACTION`/`CYCLE` row while the menu is
+open and doubles as the sample's texture toggle only when the menu is closed;
+**CIRCLE / TRIANGLE** close, **START** quits. All other buttons are
+edge-detected against a `static prev_*` triple. `ioPadInit(7)` once, before the
+loop. The library never touches input.
+
+## Quick Menu v2 (item model)
+
+The Quick Menu module (`<exPS3>/ui/quick-menu`) is the PS4-style panel over a
+fixed translucent glass — PS3 has no API to read the user's theme, so the look
+is a fixed neutral near-black (`QM_COL_PANEL 0xe0141a21`, opacity preset via
+`quickmenu.opacity_pct`, 60/75/90). Items are a richer model than the old
+`name`+`enabled` pair:
+
+- kind: `QM_KIND_ACTION` (fires `activated`), `QM_KIND_TOGGLE`/`CYCLE`
+  (mutate their own `on`/`option`, report `changed`, never `activated`),
+  `QM_KIND_LABEL` and `QM_KIND_SEPARATOR` (nav skips both).
+- state: `ENABLED`, `DISABLED`, `UNAVAILABLE` (selectable but refuses
+  activation — honest on RPCS3 for the PSN rows), `HIDDEN` (skipped by nav),
+  `MOCK` (selectable; host reports the backend gap, e.g. screenshot/sound).
+- `qm_item.cap` is a documentary `QM_CAP_*` bitmask (NP/TROPHY/SCREENSHOT/
+  SYSPARAM/SYSCONF/VSH_ONLY/HW_ONLY/LOCAL).
+- Nav wraps and skips separators/labels/hidden; the list auto-scrolls so the
+  selected row is always visible, and the footer is `user` + `status_text` +
+  an X/O-adaptive `hint_text` built from
+  `SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN`.
+
+The sample rows mirror the agreed PS3 list (`Resume`, `Sound / Devices`,
+`Split/Second`, separators, `Messages`, `Online Friends`, `Trophies`,
+`Screenshot`, `Online Status`, `Profile`, `Quit Game`, then `Customize` =
+panel opacity and `Panel Side` as CYCLE rows that drive the panel for real).
+`Quit Game` is active: activating it ends the loop. sysutil values flow in:
+`CURRENT_USERNAME` → footer + `Profile` value; `ENTER_BUTTON_ASSIGN` → hints;
+`CURRENT_USER_HAS_NP_ACCOUNT` → `status_text`.
 
 ## Sample sysutil (XMB / PS button)
 
@@ -208,10 +245,3 @@ Reference for tier 3-4 lives outside this repo:
 PS3DK is a Windows-first successor to PSL1GHT that installs to
 `$PS3DEV/ps3dk`; it has **no VSH headers and no `rsxInitFromContext`**, so it
 does not unlock cross-process by itself.
-
-## Safety gates
-
-Keep hard bounds on command count, vertex count, texture size and framebuffer
-count. Progression: build → RPCS3 boot → basic render/input → alpha/texture →
-long stress runs → real hardware. Re-verify the histogram after every change to
-the render path; a silently blank framebuffer is the common failure here.

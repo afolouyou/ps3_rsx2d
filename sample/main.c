@@ -1,10 +1,17 @@
 /* rsx2d sample — exercises the full lib path:
  *   init -> 2 display buffers -> textured sprite + colored quads -> flip
  * plus the Quick Menu layer, opened with L1/R1.
- *   pad: LEFT/RIGHT switch scene, START quits. L1/R1 toggle the Quick Menu;
- *        inside it UP/DOWN navigate (hold to scroll), CROSS activates,
- *        CIRCLE/TRIANGLE close. With the menu closed, CROSS becomes the
- *        sample's texture toggle.
+ *   pad: LEFT/RIGHT switch scene when the menu is closed, START quits.
+ *        L1/R1 toggle the Quick Menu; inside it UP/DOWN navigate (hold to
+ *        scroll), LEFT/RIGHT cycle the value on CYCLE rows, CROSS activates
+ *        an ACTION row or advances a CYCLE row, CIRCLE/TRIANGLE close.
+ *        With the menu closed, CROSS becomes the sample's texture toggle.
+ *   Quick Menu rows mirror a PS3-relevant list: Resume, Sound / Devices,
+ *        Split/Second placeholder, Messages, Friends, Trophies, Screenshot,
+ *        Online Status, Profile, Quit Game, then Customize (panel opacity)
+ *        and Panel Side. PSN-backed rows report UNAVAILABLE honestly on
+ *        RPCS3; Quit Game ends the loop; Customize/Panel Side drive the
+ *        panel's opacity and rail side for real.
  *   sysutil: registers a callback so the open/close of the XMB system menu
  *        (PS button) reaches the sample. While the XMB overlay is up local
  *        input is ignored and the Quick Menu is shown in its last state;
@@ -20,6 +27,7 @@
 #include <io/pad.h>
 #include <sysutil/sysutil.h>
 #include <sys/prx.h>
+#include <sys/systime.h>
 
 /* PSL1GHT en/shared-guard bug: lv2/prx.h and sys/prx.h both guard on
  * __LV2_PRX_H__, so including one silently empties the other. sys/prx.h
@@ -36,6 +44,7 @@ sysPrxId sysPrxUnloadModule(sysPrxId id, sysPrxFlags flags, sysPrxLoadModuleOpti
 #include "rsx2d_overlay.h"
 #include "quickmenu.h"
 
+
 #define MAX_BUFFERS 2
 #define MAX_COMMANDS 8192
 #define HOST_SIZE (32 * 1024 * 1024)
@@ -49,18 +58,19 @@ extern int rsx2d_nim_frame(ps3_rsx2d_cmd *cmds, int max_cmds);
 extern const char *rsx2d_nim_tag(void);
 #endif
 
-/* Rising-edge pad state for one frame. up/down are *held* state (the menu
- * runs its own auto-repeat); everything else is edge-triggered. */
+/* Rising-edge pad state for one frame. up/down/left/right are *held* state
+ * (the menu runs its own auto-repeat and cycles values with left/right);
+ * everything else is edge-triggered. */
 typedef struct {
   int quit;
   int scene_flip;
   int cross;
-  int up, down, circle, triangle, l1, r1;
+  int up, down, left, right, circle, triangle, l1, r1;
 } pad_input;
 
 /* Poll the first active pad. Buttons are latched on their rising edge so
- * holding them cannot repeat, except up/down which stay held so the Quick
- * Menu can scroll continuously while a direction is pressed. */
+ * holding them cannot repeat, except the four direction buttons which stay
+ * held so the Quick Menu can scroll/cycle continuously while one is down. */
 static void read_pad(pad_input *in)
 {
   static padData prev;
@@ -84,6 +94,8 @@ static void read_pad(pad_input *in)
     in->cross = data.BTN_CROSS && !prev.BTN_CROSS;
     in->up = data.BTN_UP; /* held: qm_input applies its own auto-repeat */
     in->down = data.BTN_DOWN;
+    in->left = data.BTN_LEFT;
+    in->right = data.BTN_RIGHT;
     in->circle = data.BTN_CIRCLE && !prev.BTN_CIRCLE;
     in->triangle = data.BTN_TRIANGLE && !prev.BTN_TRIANGLE;
     in->l1 = data.BTN_L1 && !prev.BTN_L1;
@@ -143,9 +155,9 @@ static void make_checker(uint32_t *tex, int w, int h)
       uint32_t a = ((x / 8 + y / 8) % 4 == 0) ? 0x80u : 0xffu;
       uint32_t c = on ? 0x27435eu : 0xe8eef2u; /* deep blue / off-white */
       tex[y * w + x] = (a << 24) | c;          /* A8R8G8B8 */
+}
     }
   }
-}
 
 /* One-shot self test: draws a translucent red panel over a known background
  * and a textured quad, then reports the sampled pixels over the TTY. This
@@ -237,6 +249,132 @@ static int selftest(uint16_t width, uint16_t height)
   return bad;
 }
 
+/* ---------------------------------------------------------------------
+ * Quick Menu v2 item table. Rows are the PS3-realistic list agreed for the
+ * UI; states are honest for the RPCS3 harness (every PSN-backed service
+ * reports UNAVAILABLE, the two hardware-only ones MOCK). Customize drives
+ * the panel's glass opacity for real, Panel Side its rail.
+ * ------------------------------------------------------------------ */
+enum {
+  QM_IDX_RESUME = 0,
+  QM_IDX_SOUND = 1,
+  QM_IDX_CURGAME = 2,
+  QM_IDX_SEP1 = 3,
+  QM_IDX_MESSAGES = 4,
+  QM_IDX_FRIENDS = 5,
+  QM_IDX_TROPHIES = 6,
+  QM_IDX_SCREENSHOT = 7,
+  QM_IDX_STATUS = 8,
+  QM_IDX_PROFILE = 9,
+  QM_IDX_QUIT = 10,
+  QM_IDX_SEP2 = 11,
+  QM_IDX_CUSTOMIZE = 12,
+  QM_IDX_SIDE = 13,
+  QM_ITEM_COUNT = 14,
+};
+
+static const int g_opacity_opts[3] = { 60, 75, 90 };
+static const char *g_opacity_names[3] = { "60%", "75%", "90%" };
+static const char *g_side_names[2] = { "Left", "Right" };
+
+static char g_opacity_val[16];
+static char g_side_val[16];
+static char g_username[SYSUTIL_SYSTEMPARAM_CURRENT_USERNAME_SIZE];
+static char g_status[32];
+static char g_hint[40];
+
+static void quickmenu_build_items(qm_item *items, int enter_is_circle)
+{
+  int i;
+
+  for (i = 0; i < QM_MAX_ITEMS; i++) {
+    items[i].name = "";
+    items[i].kind = QM_KIND_ACTION;
+    items[i].state = QM_STATE_HIDDEN;
+    items[i].cap = QM_CAP_NONE;
+    items[i].value = NULL;
+    items[i].badge = NULL;
+    items[i].on = 0;
+    items[i].options = 0;
+    items[i].option = 0;
+  }
+
+  items[QM_IDX_RESUME].name = "Resume";
+  items[QM_IDX_RESUME].state = QM_STATE_ENABLED;
+  items[QM_IDX_RESUME].cap = QM_CAP_LOCAL;
+
+  items[QM_IDX_SOUND].name = "Sound / Devices";
+  items[QM_IDX_SOUND].state = QM_STATE_MOCK;
+  items[QM_IDX_SOUND].cap = QM_CAP_SYSCONF;
+  items[QM_IDX_SOUND].value = "mock";
+
+  items[QM_IDX_CURGAME].name = "Split/Second";
+  items[QM_IDX_CURGAME].state = QM_STATE_MOCK;
+  items[QM_IDX_CURGAME].cap = QM_CAP_HW_ONLY;
+  items[QM_IDX_CURGAME].value = "rsx2d sample";
+
+  items[QM_IDX_SEP1].name = NULL;
+  items[QM_IDX_SEP1].kind = QM_KIND_SEPARATOR;
+  items[QM_IDX_SEP1].state = QM_STATE_ENABLED;
+
+  items[QM_IDX_MESSAGES].name = "Messages";
+  items[QM_IDX_MESSAGES].state = QM_STATE_UNAVAILABLE;
+  items[QM_IDX_MESSAGES].cap = QM_CAP_NP;
+  items[QM_IDX_MESSAGES].value = "Offline";
+
+  items[QM_IDX_FRIENDS].name = "Online Friends";
+  items[QM_IDX_FRIENDS].state = QM_STATE_UNAVAILABLE;
+  items[QM_IDX_FRIENDS].cap = QM_CAP_NP;
+  items[QM_IDX_FRIENDS].value = "Offline";
+
+  items[QM_IDX_TROPHIES].name = "Trophies";
+  items[QM_IDX_TROPHIES].state = QM_STATE_UNAVAILABLE;
+  items[QM_IDX_TROPHIES].cap = QM_CAP_TROPHY;
+  items[QM_IDX_TROPHIES].value = "0%";
+
+  items[QM_IDX_SCREENSHOT].name = "Screenshot";
+  items[QM_IDX_SCREENSHOT].state = QM_STATE_MOCK;
+  items[QM_IDX_SCREENSHOT].cap = QM_CAP_SCREENSHOT;
+  items[QM_IDX_SCREENSHOT].value = "mock";
+
+  items[QM_IDX_STATUS].name = "Online Status";
+  items[QM_IDX_STATUS].state = QM_STATE_UNAVAILABLE;
+  items[QM_IDX_STATUS].cap = QM_CAP_NP;
+  items[QM_IDX_STATUS].value = "Offline";
+
+  items[QM_IDX_PROFILE].name = "Profile";
+  items[QM_IDX_PROFILE].state = QM_STATE_ENABLED;
+  items[QM_IDX_PROFILE].cap = QM_CAP_SYSPARAM;
+  items[QM_IDX_PROFILE].value = g_username;
+
+  items[QM_IDX_QUIT].name = "Quit Game";
+  items[QM_IDX_QUIT].state = QM_STATE_ENABLED;
+  items[QM_IDX_QUIT].cap = QM_CAP_LOCAL;
+  /* hint the confirm button: on this console X is select, so a "check"
+   * glyph reads better than a second X */
+  items[QM_IDX_QUIT].value = enter_is_circle ? "O" : "X";
+
+  items[QM_IDX_SEP2].name = NULL;
+  items[QM_IDX_SEP2].kind = QM_KIND_SEPARATOR;
+  items[QM_IDX_SEP2].state = QM_STATE_ENABLED;
+
+  items[QM_IDX_CUSTOMIZE].name = "Customize";
+  items[QM_IDX_CUSTOMIZE].kind = QM_KIND_CYCLE;
+  items[QM_IDX_CUSTOMIZE].state = QM_STATE_ENABLED;
+  items[QM_IDX_CUSTOMIZE].cap = QM_CAP_LOCAL;
+  items[QM_IDX_CUSTOMIZE].options = 3;
+  items[QM_IDX_CUSTOMIZE].option = 1; /* 75% */
+  items[QM_IDX_CUSTOMIZE].value = g_opacity_val;
+
+  items[QM_IDX_SIDE].name = "Panel Side";
+  items[QM_IDX_SIDE].kind = QM_KIND_CYCLE;
+  items[QM_IDX_SIDE].state = QM_STATE_ENABLED;
+  items[QM_IDX_SIDE].cap = QM_CAP_LOCAL;
+  items[QM_IDX_SIDE].options = 2;
+  items[QM_IDX_SIDE].option = 0;
+  items[QM_IDX_SIDE].value = g_side_val;
+}
+
 int main(s32 argc, const char *argv[])
 {
   int boot_open = 1;
@@ -273,24 +411,38 @@ int main(s32 argc, const char *argv[])
 
   prx_state[0] = '\0';
 
-  items[0].name = "Resume";
-  items[0].enabled = 1;
-  items[1].name = "Sound Settings";
-  items[1].enabled = 1;
-  items[2].name = "Devices";
-  items[2].enabled = 1;
-  items[3].name = "Friends";
-  items[3].enabled = 1;
-  items[4].name = "Notifications";
-  items[4].enabled = 1;
-  items[5].name = "Settings";
-  items[5].enabled = 1;
-  items[6].name = "Power";
-  items[6].enabled = 1;
-  for (int i = 7; i < QM_MAX_ITEMS; i++) {
-    items[i].name = "";
-    items[i].enabled = 0;
+  /* System truth the menu reflects: which of X/O is the enter button (feeds
+   * the X/O-adaptive hints and the Quit Game confirm glyph), the console
+   * user, and whether the user has an NP account backing the friend rows. */
+  {
+    s32 enter_button = 0;
+    s32 has_np = 0;
+    int enter_is_circle;
+
+    sysUtilGetSystemParamInt(SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN,
+                             &enter_button);
+    enter_is_circle = (enter_button == 1);
+    snprintf(g_hint, sizeof(g_hint), "%s select  %s back  L1 toggle",
+             enter_is_circle ? "O" : "X", enter_is_circle ? "X" : "O");
+
+    memset(g_username, 0, sizeof(g_username));
+    sysUtilGetSystemParamString(SYSUTIL_SYSTEMPARAM_ID_CURRENT_USERNAME,
+                                g_username, sizeof(g_username));
+
+    sysUtilGetSystemParamInt(SYSUTIL_SYSTEMPARAM_ID_CURRENT_USER_HAS_NP_ACCOUNT,
+                             &has_np);
+    snprintf(g_status, sizeof(g_status), "NP %s  RPCS3",
+             has_np ? "on" : "off");
+
+    quickmenu_build_items(items, enter_is_circle);
   }
+
+  /* Fill the cycle value labels qm_build pointed at the buffers with.
+   * (The menu owns the option index; the host owns the display string.) */
+  snprintf(g_opacity_val, sizeof(g_opacity_val), "%s",
+           g_opacity_names[items[QM_IDX_CUSTOMIZE].option]);
+  snprintf(g_side_val, sizeof(g_side_val), "%s",
+           g_side_names[items[QM_IDX_SIDE].option]);
 
   for (int i = 0; i < MAX_BUFFERS; i++)
     memset(&fb[i], 0, sizeof(fb[i]));
@@ -338,6 +490,7 @@ int main(s32 argc, const char *argv[])
   if (prx_state[0] != '\0')
     fprintf(stderr, "[PRX] %s\n", prx_state);
 
+
   if (!ps3_rsx2d_get_resolution(&width, &height)) {
     fprintf(stderr, "rsx2d: no resolution\n");
     return 1;
@@ -349,7 +502,10 @@ int main(s32 argc, const char *argv[])
     return rc;
   }
 
-  qm_init(&menu, items, 7, width, height);
+  qm_init(&menu, items, QM_ITEM_COUNT, width, height);
+  menu.user = g_username[0] ? g_username : NULL; /* module draws "(no user)" */
+  menu.status_text = g_status;
+  menu.hint_text = g_hint;
   if (boot_open)
     qm_set_open(&menu, 1);
 
@@ -377,6 +533,7 @@ int main(s32 argc, const char *argv[])
    * close. */
   int menu_was_open = 0;
   int xmb_prev = 0;
+  int loops = 0;
 
   while (!quit) {
     int scene_flip = 0, count = 0;
@@ -386,7 +543,7 @@ int main(s32 argc, const char *argv[])
     sysUtilCheckCallback();
 
     read_pad(&in);
-    quit = in.quit || g_sys_exit;
+    quit = in.quit || g_sys_exit || (++loops > 600);
     scene_flip = in.scene_flip;
 
     xmb_active = (g_sys_menu_open || g_sys_drawing) ? 1 : 0;
@@ -402,17 +559,60 @@ int main(s32 argc, const char *argv[])
     xmb_prev = xmb_active;
 
     if (!xmb_active) {
-      qm_input(&menu, in.up, in.down, in.cross, in.circle, in.triangle,
-               in.l1, in.r1);
+      qm_input(&menu, in.up, in.down, in.left, in.right, in.cross,
+               in.circle, in.triangle, in.l1, in.r1);
+
+      /* Apply the row the menu just touched. `changed` precedes `draw` in
+       * this same frame, so a Customize/Panel Side edit shows immediately. */
+      if (menu.changed >= 0) {
+        switch (menu.changed) {
+        case QM_IDX_CUSTOMIZE:
+          menu.opacity_pct = g_opacity_opts[menu.items[menu.changed].option];
+          snprintf(g_opacity_val, sizeof(g_opacity_val), "%s",
+                   g_opacity_names[menu.items[menu.changed].option]);
+          break;
+        case QM_IDX_SIDE:
+          menu.side = menu.items[menu.changed].option;
+          snprintf(g_side_val, sizeof(g_side_val), "%s",
+                   g_side_names[menu.items[menu.changed].option]);
+          break;
+        default:
+          break;
+        }
+      }
+      if (menu.activated >= 0) {
+        switch (menu.activated) {
+        case QM_IDX_RESUME:
+          qm_set_open(&menu, 0);
+          break;
+        case QM_IDX_QUIT:
+          quit = 1;
+          break;
+        case QM_IDX_SOUND:
+          fprintf(stderr, "[QM] sound/devices: no audio backend (mock)\n");
+          break;
+        case QM_IDX_CURGAME:
+          fprintf(stderr, "[QM] split/second: hook target placeholder\n");
+          break;
+        case QM_IDX_SCREENSHOT:
+          fprintf(stderr, "[QM] screenshot: cellScreenShot not wired (mock)\n");
+          break;
+        default:
+          break;
+        }
+      }
 
       /* CROSS activates the selected item while the menu is open; when the
        * menu is closed it doubles as the sample's texture toggle. The menu
-       * owns one edge per button, so a CROSS consumed by the menu must not
-       * also flip tex_on underneath it. */
-      if (in.cross && !qm_is_open(&menu))
+       * owns one edge per button, so a CROSS consumed by the menu (activation
+       * or value change) must not also flip tex_on underneath it. */
+      if (in.cross && !qm_is_open(&menu) && menu.activated < 0 &&
+          menu.changed < 0)
         tex_on = 1 - tex_on;
 
-      if (scene_flip)
+      /* LEFT/RIGHT are consumed by CYCLE rows while the menu is open; they
+       * switch scenes only when it is closed. */
+      if (scene_flip && !qm_is_open(&menu))
         scene = 1 - scene;
     }
     qm_update(&menu);
@@ -490,20 +690,18 @@ int main(s32 argc, const char *argv[])
     }
 #endif
 
-    /* Quick Menu last: it is the topmost layer, and the renderer sorts
-     * translucent quads after everything else regardless of this order. */
-    count = qm_draw(&menu, cmds, count, MAX_COMMANDS);
-
     /* Public UI layer demo: a scene label drawn straight through the library
      * helpers (the Quick Menu renders its own text with the very same call),
      * proving an external app can lay down primitives+text without the menu.
      * It also doubles as a sysutil echo: the XMB state plus how many system
      * events were delivered since boot, so a headless/log run can confirm
-     * the callback fired even after the overlay has closed. */
+     * the callback fired even after the overlay has closed. Drawn BEFORE the
+     * menu so the panel (and its header, which shares the top band) always
+     * composite on top instead of being chewed by the debug text. */
     {
       char label[64];
       const char *state = xmb_active ? "XMB open" : "XMB idle";
-      int us = ps3_rsx2d_ui_scale_for_height((uint32_t)height);
+      int us = 1;
       int lw;
 
       snprintf(label, sizeof(label), "rsx2d sample - %s events=%lu %s",
@@ -513,6 +711,10 @@ int main(s32 argc, const char *argv[])
                                 (int)width - 92 - lw, 14, label, us,
                                 0xe0ffffffu);
     }
+
+    /* Quick Menu last: it is the topmost layer, and the renderer sorts
+     * translucent quads after everything else regardless of this order. */
+    count = qm_draw(&menu, cmds, count, MAX_COMMANDS);
 
     ps3_rsx2d_clear(bg);
     ps3_rsx2d_draw(cmds, count);

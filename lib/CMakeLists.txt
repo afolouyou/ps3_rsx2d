@@ -13,5 +13,5 @@ target_include_directories(rsx2d
 # CRT.  Consumer link surface is kept minimal; the sample adds the rest.
 target_link_libraries(rsx2d PUBLIC gcm_sys rsx sysutil)
 
-# UI layer built on top of the renderer.
-add_subdirectory(quickmenu)
+# The Quick Menu UI layer now lives in exPS3 (ui/quick-menu) and is added from
+# the top-level CMakeLists.txt as an external subdirectory.
