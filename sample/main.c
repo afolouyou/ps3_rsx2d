@@ -188,6 +188,12 @@ static void make_checker(uint32_t *tex, int w, int h)
 static int probe_run(uint16_t width, uint16_t height);
 #endif
 
+/* Frames before the sample exits itself. The cap keeps a scripted probe run
+ * from outliving its capture window; rsx2d_sample_manual builds it with 0. */
+#ifndef RSX2D_FRAME_CAP
+#define RSX2D_FRAME_CAP 600
+#endif
+
 /* One-shot self test: draws a translucent red panel over a known background
  * and a textured quad, then reports the sampled pixels over the TTY. This
  * proves blending and texture sampling without a host-side window.
@@ -537,7 +543,6 @@ static char g_opacity_val[16];
 static char g_side_val[16];
 static char g_username[SYSUTIL_SYSTEMPARAM_CURRENT_USERNAME_SIZE];
 static char g_status[32];
-static char g_hint[40];
 
 /* V3b sub-column children. These are live state owned by the host, not a
  * template: the module reads and writes them in place (a QM_KIND_TOGGLE child
@@ -779,9 +784,9 @@ int main(s32 argc, const char *argv[])
   hook_state[0] = '\0';
   victim_state[0] = '\0';
 
-  /* System truth the menu reflects: which of X/O is the enter button (feeds
-   * the X/O-adaptive hints and the Quit Game confirm glyph), the console
-   * user, and whether the user has an NP account backing the friend rows. */
+  /* System truth the menu reflects: which of X/O is the enter button (it
+   * labels the Quit Game confirm glyph), the console user, and whether the
+   * user has an NP account backing the friend rows. */
   {
     s32 enter_button = 0;
     s32 has_np = 0;
@@ -790,8 +795,6 @@ int main(s32 argc, const char *argv[])
     sysUtilGetSystemParamInt(SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN,
                              &enter_button);
     enter_is_circle = (enter_button == 1);
-    snprintf(g_hint, sizeof(g_hint), "%s select  %s back  L1 toggle",
-             enter_is_circle ? "O" : "X", enter_is_circle ? "X" : "O");
 
     memset(g_username, 0, sizeof(g_username));
     sysUtilGetSystemParamString(SYSUTIL_SYSTEMPARAM_ID_CURRENT_USERNAME,
@@ -1010,7 +1013,6 @@ int main(s32 argc, const char *argv[])
   qm_init(&menu, items, QM_ITEM_COUNT, width, height);
   menu.user = g_username[0] ? g_username : NULL; /* module draws "(no user)" */
   menu.status_text = g_status;
-  menu.hint_text = g_hint;
   if (boot_open)
     qm_set_open(&menu, 1);
 
@@ -1083,7 +1085,11 @@ int main(s32 argc, const char *argv[])
     sysUtilCheckCallback();
 
     read_pad(&in);
-    quit = in.quit || g_sys_exit || (++loops > 600);
+    loops++;
+    /* The frame cap exists so a scripted probe run cannot outlive its capture
+     * window; RSX2D_FRAME_CAP=0 disables it for a hand-driven session. */
+    quit = in.quit || g_sys_exit ||
+           (RSX2D_FRAME_CAP > 0 && loops > RSX2D_FRAME_CAP);
     scene_flip = in.scene_flip;
 
     xmb_active = (g_sys_menu_open || g_sys_drawing) ? 1 : 0;

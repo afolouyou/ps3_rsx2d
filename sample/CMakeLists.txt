@@ -69,6 +69,21 @@ target_link_libraries(rsx2d_sample_probe PRIVATE
 ps3_rsx2d_add_self(rsx2d_sample_probe_self TARGET rsx2d_sample_probe
                    NAME rsx2d_sample_probe)
 
+# Interactive build: same frames, but no self-exit frame cap, so a hand-driven
+# session in RPCS3 is not cut short after ~10s. Only the cap differs.
+add_executable(rsx2d_sample_manual ${RSX2D_SAMPLE_SOURCES})
+target_compile_definitions(rsx2d_sample_manual PRIVATE RSX2D_FRAME_CAP=0)
+target_include_directories(rsx2d_sample_manual PRIVATE
+  ${CMAKE_SOURCE_DIR}/lib/include
+  ${PS3DEV}/ppu/include
+  ${NIM_LIB})
+target_link_libraries(rsx2d_sample_manual PRIVATE
+  rsx2d rsx2d_quickmenu io rt lv2 m)
+ps3_rsx2d_add_self(rsx2d_sample_manual_self TARGET rsx2d_sample_manual
+                   NAME rsx2d_sample_manual)
+add_dependencies(rsx2d_sample_manual_self
+  stage_rsx2d_overlay stage_rsx2d_vsh stage_rsx2d_hook stage_rsx2d_victim)
+
 # Sub-column build: boots with the V3b second column already open on a chosen
 # top-level row. RPCS3 maps injected X keys to window close, so a host-side pixel
 # check cannot drive RIGHT itself; RSX2D_BOOT_SUB makes the guest open the
