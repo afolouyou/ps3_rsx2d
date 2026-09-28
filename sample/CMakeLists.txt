@@ -54,6 +54,36 @@ ps3_rsx2d_add_pkg(rsx2d_sample_pkg TARGET rsx2d_sample
                   NAME rsx2d_sample ELF ${rsx2d_sample_self_STRIPPED}
                   TITLE "${RSX2D_TITLE}" APPID "${RSX2D_APPID}")
 
+# Probe build: the same sample compiled with RSX2D_PROBE, which makes it hold a
+# known UI-alpha cutout on screen for tools/probe_ui_alpha.py to assert from the
+# window. Separate target because RPCS3 drops the guest argv (so --selftest
+# cannot be passed at runtime) and because the probe frame is not a demo frame.
+add_executable(rsx2d_sample_probe ${RSX2D_SAMPLE_SOURCES})
+target_compile_definitions(rsx2d_sample_probe PRIVATE RSX2D_PROBE=1)
+target_include_directories(rsx2d_sample_probe PRIVATE
+  ${CMAKE_SOURCE_DIR}/lib/include
+  ${PS3DEV}/ppu/include
+  ${NIM_LIB})
+target_link_libraries(rsx2d_sample_probe PRIVATE
+  rsx2d rsx2d_quickmenu io rt lv2 m)
+ps3_rsx2d_add_self(rsx2d_sample_probe_self TARGET rsx2d_sample_probe
+                   NAME rsx2d_sample_probe)
+
+# Sub-column build: boots with the V3b second column already open on a chosen
+# top-level row. RPCS3 maps injected X keys to window close, so a host-side pixel
+# check cannot drive RIGHT itself; RSX2D_BOOT_SUB makes the guest open the
+# sub-column on its own so tools can assert the panel's pixels directly.
+add_executable(rsx2d_sample_sub ${RSX2D_SAMPLE_SOURCES})
+target_compile_definitions(rsx2d_sample_sub PRIVATE RSX2D_BOOT_SUB=1)
+target_include_directories(rsx2d_sample_sub PRIVATE
+  ${CMAKE_SOURCE_DIR}/lib/include
+  ${PS3DEV}/ppu/include
+  ${NIM_LIB})
+target_link_libraries(rsx2d_sample_sub PRIVATE
+  rsx2d rsx2d_quickmenu io rt lv2 m)
+ps3_rsx2d_add_self(rsx2d_sample_sub_self TARGET rsx2d_sample_sub
+                   NAME rsx2d_sample_sub)
+
 # Stage the overlay PRX next to the booted executable: RPCS3 maps the
 # directory of the loaded file to /app_home, so sysPrxLoadModule finds
 # "/app_home/rsx2d_overlay.fake.sprx" here.

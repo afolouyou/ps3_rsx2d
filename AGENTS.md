@@ -79,6 +79,39 @@ checkerboard (`#109AC4` / `#115704`) from `make_checker`.
   writes are not reflected in guest-visible memory): readback cannot validate
   rendering, only host-side window snapshots can.
 
+### Automated pixel probes
+
+Because the guest can neither be given input nor read back its own framebuffer,
+the two rendering properties that are easy to break silently are checked by
+build-time probe variants that assert their own pixels **from the window**:
+
+| Target | Define | Asserts | Tool |
+| --- | --- | --- | --- |
+| `rsx2d_sample_probe_self` | `RSX2D_PROBE` | UI-atlas cutout + constant alpha | `tools/probe_ui_alpha.py` |
+| `rsx2d_sample_sub_self` | `RSX2D_BOOT_SUB` | V3b second column geometry | `tools/probe_sub_column.py` |
+
+```sh
+XDG_CACHE_HOME=$PWD/../../.cache python3 tools/probe_ui_alpha.py \
+  build/sample/rsx2d_sample_probe.self
+XDG_CACHE_HOME=$PWD/../../.cache python3 tools/probe_sub_column.py \
+  build/sample/rsx2d_sample_sub.self
+```
+
+- The guest is the only reliable **sync point**: each probe prints a marker to
+  `TTY.log` when it is holding its pattern, and the tool captures on that marker
+  plus ~1s. Do not substitute a fixed sleep — the sample auto-exits after 600
+  frames (~10s), so a later capture finds no window and fails for the wrong
+  reason.
+- `RSX2D_BOOT_SUB=<row index>` boots with that row's sub-column already open,
+  because `xdotool key` cannot drive RIGHT (see the gotchas above).
+- `probe_sub_column.py` asserts **structure**, not a single constant: the panel
+  is alpha-blended over the animated scene, so the absolute pixel varies. It
+  checks the column is at the exact `qm_draw` x-range, that the `u`-wide gap
+  before it is unpainted, that nothing bleeds past its right edge, and that
+  both columns use the same glass. It must **fail** on a plain
+  `rsx2d_sample.self` capture — verify that when touching it, or the probe is
+  vacuous.
+
 ## Architecture
 
 - **Singleton, no opaque context.** `ps3_rsx2d_init(host_addr, host_size)` takes

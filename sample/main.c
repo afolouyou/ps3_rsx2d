@@ -171,9 +171,31 @@ static void make_checker(uint32_t *tex, int w, int h)
     }
   }
 
+/* Host-validated probe pattern (build with -DRSX2D_PROBE). Draws a UI-atlas
+ * quad with a known alpha cut across a black band and then holds the frame, so
+ * a host-side script can assert the cutout from the actual window.
+ *
+ * This exists because the guest-side selftest cannot be trusted on RPCS3:
+ * PPU reads of the framebuffer come back as zeros (GPU writes are not mirrored
+ * into guest-visible memory), so `fb.ptr` asserts would fail on a correct
+ * render. Window pixel readback is the only honest check there, and this is the
+ * pattern that check needs. Layout is a plain global so the host script can
+ * derive the same rectangles without duplicating magic numbers. */
+#ifdef RSX2D_PROBE
+#define RSX2D_PROBE_W 512u
+#define RSX2D_PROBE_H 128u
+#define RSX2D_PROBE_ATLAS 64
+static int probe_run(uint16_t width, uint16_t height);
+#endif
+
 /* One-shot self test: draws a translucent red panel over a known background
  * and a textured quad, then reports the sampled pixels over the TTY. This
- * proves blending and texture sampling without a host-side window. */
+ * proves blending and texture sampling without a host-side window.
+ *
+ * NOTE: the readback below is only meaningful on real hardware. Under RPCS3
+ * the guest sees zeros in the framebuffer, so these asserts will fail on a
+ * perfectly good render -- use -DRSX2D_PROBE + tools/probe_ui_alpha.py to
+ * validate the UI cutout under emulation instead. */
 static int selftest(uint16_t width, uint16_t height)
 {
   ps3_rsx2d_fb fb;
@@ -260,6 +282,89 @@ static int selftest(uint16_t width, uint16_t height)
   free(fb.ptr);
   return bad;
 }
+
+#ifdef RSX2D_PROBE
+/* Hold a known UI-alpha pattern on screen for a host-side pixel check.
+ *
+ * The atlas is cut vertically: left half fully opaque, right half alpha 0. A
+ * command alpha of 0x80 then means the drawn half must composite to ~50% of the
+ * tint over black, and the discarded half must stay pure black. Either half
+ * going wrong is a real regression: a dead `discard` paints the alpha-0 side
+ * (the V3a white-box bug), and a dead blend constant pins the drawn side to
+ * either 0x00 (invisible) or full tint (no fade).
+ *
+ * Nothing here is presented as a user-facing frame: it exists so the cutout can
+ * be asserted from a real window instead of from guest memory. */
+static int probe_run(uint16_t width, uint16_t height)
+{
+  ps3_rsx2d_fb fb;
+  ps3_rsx2d_cmd cmds[2];
+  uint32_t *uitex;
+  int frames = 0;
+
+  memset(&fb, 0, sizeof(fb));
+  if (!ps3_rsx2d_add_framebuffer(&fb, width, height, 0)) {
+    fprintf(stderr, "rsx2d: probe framebuffer failed\n");
+    return 1;
+  }
+
+  uitex = (uint32_t *)memalign(64, RSX2D_PROBE_ATLAS * RSX2D_PROBE_ATLAS * 4);
+  if (uitex == NULL)
+    return 1;
+  for (int y = 0; y < RSX2D_PROBE_ATLAS; y++)
+    for (int x = 0; x < RSX2D_PROBE_ATLAS; x++)
+      uitex[y * RSX2D_PROBE_ATLAS + x] =
+          (x < RSX2D_PROBE_ATLAS / 2) ? 0xffffffffu : 0x00ffffffu;
+  ps3_rsx2d_set_ui_texture(RSX2D_PROBE_ATLAS, RSX2D_PROBE_ATLAS, uitex);
+
+  ps3_rsx2d_flip(0);
+
+  /* Black band first so both halves have an unambiguous backdrop. The pattern
+   * is centred horizontally and vertically; tools/probe_ui_alpha.py recomputes
+   * these rectangles from RSX2D_PROBE_W/H. */
+  cmds[0].kind = PS3_RSX2D_CMD_FILL_RECT;
+  cmds[0].x = (width - RSX2D_PROBE_W) / 2;
+  cmds[0].y = (height - RSX2D_PROBE_H) / 2;
+  cmds[0].w = RSX2D_PROBE_W;
+  cmds[0].h = RSX2D_PROBE_H;
+  cmds[0].color = 0x00000000u;
+
+  cmds[1].kind = PS3_RSX2D_CMD_TEXTURED_QUAD_UI;
+  cmds[1].x = (width - RSX2D_PROBE_W) / 2;
+  cmds[1].y = (height - RSX2D_PROBE_H) / 2;
+  cmds[1].w = RSX2D_PROBE_W;
+  cmds[1].h = RSX2D_PROBE_H;
+  cmds[1].u0 = 0;
+  cmds[1].v0 = 0;
+  cmds[1].u1 = PS3_RSX2D_UV_SCALE;
+  cmds[1].v1 = PS3_RSX2D_UV_SCALE;
+  cmds[1].color = 0x80ff0000u; /* 50% red via the blend constant */
+
+  /* Announce before the hold so a host script can wait on this marker instead
+   * of guessing how long the boot takes. */
+  fprintf(stderr, "rsx2d: probe pattern held (assert the window)\n");
+
+  /* Hold it. A screenshot taken at any point in the next ~10s sees the same
+   * pattern, so the host script has no race against the animation. */
+  while (frames < 600) {
+    ps3_rsx2d_wait_flip();
+    ps3_rsx2d_bind_framebuffer(&fb);
+    ps3_rsx2d_clear(0x00000000u);
+    ps3_rsx2d_draw(cmds, 2);
+    ps3_rsx2d_flip(0);
+    frames++;
+    usleep(16666);
+  }
+
+  ps3_rsx2d_clear_ui_texture();
+  ps3_rsx2d_shutdown();
+
+  fprintf(stderr, "rsx2d: probe done (host must assert the pixels)\n");
+  free(uitex);
+  free(fb.ptr);
+  return 0;
+}
+#endif /* RSX2D_PROBE */
 
 /* ---------------------------------------------------------------------
  * Phase-6 hook-payload host side. The payload only patches/removes import
@@ -434,6 +539,75 @@ static char g_username[SYSUTIL_SYSTEMPARAM_CURRENT_USERNAME_SIZE];
 static char g_status[32];
 static char g_hint[40];
 
+/* V3b sub-column children. These are live state owned by the host, not a
+ * template: the module reads and writes them in place (a QM_KIND_TOGGLE child
+ * flips its own `on`), so they live for the whole run. The panel hands an
+ * activated child back as quickmenu.activated_child (index into this array)
+ * with quickmenu.activated naming the top-level parent row. */
+enum { SUB_SOUND_VOLUME, SUB_SOUND_MUTE, SUB_SOUND_OUTPUT, SUB_SOUND_COUNT };
+enum { SUB_PROF_NAME, SUB_PROF_THEME, SUB_PROF_COUNT };
+enum { SUB_SHOT_PNG, SUB_SHOT_JPEG, SUB_SHOT_COUNT };
+
+static qm_item g_sound_sub[3];
+static qm_item g_profile_sub[2];
+static qm_item g_shot_sub[2];
+static qm_item g_opacity_sub[3];
+static qm_item g_side_sub[2];
+
+static void sub_action(qm_item *it, const char *name, uint32_t cap)
+{
+  memset(it, 0, sizeof(*it));
+  it->name = name;
+  it->kind = QM_KIND_ACTION;
+  it->state = QM_STATE_ENABLED;
+  it->cap = cap;
+  it->icon = QM_ICON_NONE;
+}
+
+/* Option rows for a CYCLE parent: one child per option, so activating a child
+ * is just "set the parent's option to that index" and the host contract from
+ * V2.5 (changed == parent, option == index) still holds. */
+static void sub_option(qm_item *it, const char *name, qm_state state)
+{
+  memset(it, 0, sizeof(*it));
+  it->name = name;
+  it->kind = QM_KIND_ACTION; /* the module routes a CYCLE child's activation
+                              * into the parent's option, not into `activated` */
+  it->state = state;
+  it->cap = QM_CAP_LOCAL;
+  it->icon = QM_ICON_NONE;
+}
+
+static void quickmenu_build_sub_columns(void)
+{
+  int i;
+
+  sub_action(&g_sound_sub[SUB_SOUND_VOLUME], "Master Volume", QM_CAP_SYSCONF);
+  sub_action(&g_sound_sub[SUB_SOUND_MUTE], "Mute", QM_CAP_SYSCONF);
+  sub_action(&g_sound_sub[SUB_SOUND_OUTPUT], "Output Device", QM_CAP_SYSCONF);
+  /* The whole sound row is a MOCK on this harness; say so per-child too so the
+   * sub-column is honestly dim rather than looking functional. */
+  g_sound_sub[SUB_SOUND_VOLUME].state = QM_STATE_MOCK;
+  g_sound_sub[SUB_SOUND_MUTE].state = QM_STATE_MOCK;
+  g_sound_sub[SUB_SOUND_OUTPUT].state = QM_STATE_MOCK;
+
+  sub_action(&g_profile_sub[SUB_PROF_NAME], "Display Name", QM_CAP_SYSPARAM);
+  sub_action(&g_profile_sub[SUB_PROF_THEME], "Theme", QM_CAP_SYSCONF);
+  g_profile_sub[SUB_PROF_THEME].state = QM_STATE_MOCK;
+
+  sub_action(&g_shot_sub[SUB_SHOT_PNG], "PNG", QM_CAP_SCREENSHOT);
+  sub_action(&g_shot_sub[SUB_SHOT_JPEG], "JPEG", QM_CAP_SCREENSHOT);
+  g_shot_sub[SUB_SHOT_PNG].state = QM_STATE_MOCK;
+  g_shot_sub[SUB_SHOT_JPEG].state = QM_STATE_MOCK;
+
+  /* The CYCLE parents expose their own option names, so the sub-column is the
+   * list the inline LEFT/RIGHT used to walk. */
+  for (i = 0; i < 3; i++)
+    sub_option(&g_opacity_sub[i], g_opacity_names[i], QM_STATE_ENABLED);
+  for (i = 0; i < 2; i++)
+    sub_option(&g_side_sub[i], g_side_names[i], QM_STATE_ENABLED);
+}
+
 static void quickmenu_build_items(qm_item *items, int enter_is_circle)
 {
   int i;
@@ -449,7 +623,11 @@ static void quickmenu_build_items(qm_item *items, int enter_is_circle)
     items[i].options = 0;
     items[i].option = 0;
     items[i].icon = QM_ICON_NONE;
+    items[i].children = NULL;
+    items[i].child_count = 0;
   }
+
+  quickmenu_build_sub_columns();
 
   items[QM_IDX_RESUME].name = "Resume";
   items[QM_IDX_RESUME].state = QM_STATE_ENABLED;
@@ -459,6 +637,8 @@ static void quickmenu_build_items(qm_item *items, int enter_is_circle)
   items[QM_IDX_SOUND].state = QM_STATE_MOCK;
   items[QM_IDX_SOUND].cap = QM_CAP_SYSCONF;
   items[QM_IDX_SOUND].value = "mock";
+  items[QM_IDX_SOUND].children = g_sound_sub;
+  items[QM_IDX_SOUND].child_count = SUB_SOUND_COUNT;
 
   items[QM_IDX_CURGAME].name = "Split/Second";
   items[QM_IDX_CURGAME].state = QM_STATE_MOCK;
@@ -488,6 +668,8 @@ static void quickmenu_build_items(qm_item *items, int enter_is_circle)
   items[QM_IDX_SCREENSHOT].state = QM_STATE_MOCK;
   items[QM_IDX_SCREENSHOT].cap = QM_CAP_SCREENSHOT;
   items[QM_IDX_SCREENSHOT].value = "mock";
+  items[QM_IDX_SCREENSHOT].children = g_shot_sub;
+  items[QM_IDX_SCREENSHOT].child_count = SUB_SHOT_COUNT;
 
   items[QM_IDX_STATUS].name = "Online Status";
   items[QM_IDX_STATUS].state = QM_STATE_UNAVAILABLE;
@@ -498,6 +680,8 @@ static void quickmenu_build_items(qm_item *items, int enter_is_circle)
   items[QM_IDX_PROFILE].state = QM_STATE_ENABLED;
   items[QM_IDX_PROFILE].cap = QM_CAP_SYSPARAM;
   items[QM_IDX_PROFILE].value = g_username;
+  items[QM_IDX_PROFILE].children = g_profile_sub;
+  items[QM_IDX_PROFILE].child_count = SUB_PROF_COUNT;
 
   items[QM_IDX_QUIT].name = "Quit Game";
   items[QM_IDX_QUIT].state = QM_STATE_ENABLED;
@@ -517,6 +701,8 @@ static void quickmenu_build_items(qm_item *items, int enter_is_circle)
   items[QM_IDX_CUSTOMIZE].options = 3;
   items[QM_IDX_CUSTOMIZE].option = 1; /* 75% */
   items[QM_IDX_CUSTOMIZE].value = g_opacity_val;
+  items[QM_IDX_CUSTOMIZE].children = g_opacity_sub;
+  items[QM_IDX_CUSTOMIZE].child_count = 3;
 
   items[QM_IDX_SIDE].name = "Panel Side";
   items[QM_IDX_SIDE].kind = QM_KIND_CYCLE;
@@ -525,6 +711,8 @@ static void quickmenu_build_items(qm_item *items, int enter_is_circle)
   items[QM_IDX_SIDE].options = 2;
   items[QM_IDX_SIDE].option = 0;
   items[QM_IDX_SIDE].value = g_side_val;
+  items[QM_IDX_SIDE].children = g_side_sub;
+  items[QM_IDX_SIDE].child_count = 2;
 
   /* Icon assignment as one table rather than scattered through the setup
    * above, so the row -> RSX2D_ICON_* mapping reads (and greps) as a unit.
@@ -805,6 +993,14 @@ int main(s32 argc, const char *argv[])
     return 1;
   }
 
+#ifdef RSX2D_PROBE
+  {
+    int rc = probe_run(width, height);
+    free(host_addr);
+    return rc;
+  }
+#endif
+
   if (do_selftest) {
     int rc = selftest(width, height);
     free(host_addr);
@@ -817,6 +1013,28 @@ int main(s32 argc, const char *argv[])
   menu.hint_text = g_hint;
   if (boot_open)
     qm_set_open(&menu, 1);
+
+#ifdef RSX2D_BOOT_SUB
+  /* Boot into an open sub-column so a host-side pixel check can validate the
+   * second column without synthetic input (RPCS3 maps xdotool keys to window
+   * close, so driving RIGHT from the host is not an option). qm_input only acts
+   * once the rail is actually open, so let the slide finish first. */
+  {
+    int spin;
+    menu.selected = RSX2D_BOOT_SUB;
+    for (spin = 0; spin < 120 && menu.prog <= 0; spin++) {
+      qm_update(&menu);
+      usleep(4000);
+    }
+    qm_input(&menu, 0, 0, 0, 1, 0, 0, 0, 0, 0);
+    for (spin = 0; spin < 120 && menu.sub_prog < QM_STEPS; spin++) {
+      qm_update(&menu);
+      usleep(4000);
+    }
+    fprintf(stderr, "[QM] boot sub-column open row=%d sub=%d\n", menu.selected,
+            menu.sub_prog);
+  }
+#endif
 
   for (int i = 0; i < MAX_BUFFERS; i++) {
     if (!ps3_rsx2d_add_framebuffer(&fb[i], width, height, i)) {
@@ -903,24 +1121,40 @@ int main(s32 argc, const char *argv[])
         }
       }
       if (menu.activated >= 0) {
-        switch (menu.activated) {
-        case QM_IDX_RESUME:
-          qm_set_open(&menu, 0);
-          break;
-        case QM_IDX_QUIT:
-          quit = 1;
-          break;
-        case QM_IDX_SOUND:
-          fprintf(stderr, "[QM] sound/devices: no audio backend (mock)\n");
-          break;
-        case QM_IDX_CURGAME:
-          fprintf(stderr, "[QM] split/second: hook target placeholder\n");
-          break;
-        case QM_IDX_SCREENSHOT:
-          fprintf(stderr, "[QM] screenshot: cellScreenShot not wired (mock)\n");
-          break;
-        default:
-          break;
+        /* `activated_child` is >= 0 when a sub-column's ACTION child fired
+         * (the V3b path). Sound/Devices, Profile and Screenshot are containers
+         * now, so their own row activation is gone and only the child acts. */
+        if (menu.activated_child >= 0) {
+          switch (menu.activated) {
+          case QM_IDX_SOUND:
+            fprintf(stderr, "[QM] sound/%s: no audio backend (mock)\n",
+                    g_sound_sub[menu.activated_child].name);
+            break;
+          case QM_IDX_PROFILE:
+            fprintf(stderr, "[QM] profile/%s: no backend (mock)\n",
+                    g_profile_sub[menu.activated_child].name);
+            break;
+          case QM_IDX_SCREENSHOT:
+            fprintf(stderr, "[QM] screenshot/%s: cellScreenShot not wired (mock)\n",
+                    g_shot_sub[menu.activated_child].name);
+            break;
+          default:
+            break;
+          }
+        } else {
+          switch (menu.activated) {
+          case QM_IDX_RESUME:
+            qm_set_open(&menu, 0);
+            break;
+          case QM_IDX_QUIT:
+            quit = 1;
+            break;
+          case QM_IDX_CURGAME:
+            fprintf(stderr, "[QM] split/second: hook target placeholder\n");
+            break;
+          default:
+            break;
+          }
         }
       }
 
