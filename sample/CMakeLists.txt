@@ -35,7 +35,7 @@ if(RSX2D_NIM)
     set(NIMC "${NIMCACHE}/@msample.nim.c")
     add_custom_command(OUTPUT ${NIMC}
       COMMAND ${CMAKE_COMMAND} -E make_directory ${NIMCACHE}
-      COMMAND ${NIM} c --os:standalone --cpu:powerpc64 --mm:none
+      COMMAND ${NIM} c --os:standalone --cpu:powerpc --mm:none
               --noMain:on --checks:off --compileOnly:on
               --nimcache:${NIMCACHE} --lib:${NIM_LIB} --hints:off
               ${CMAKE_CURRENT_SOURCE_DIR}/../nim/sample.nim

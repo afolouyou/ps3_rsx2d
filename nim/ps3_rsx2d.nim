@@ -1,14 +1,16 @@
 ## Low-level bindings for libps3_rsx2d (see lib/include/ps3_rsx2d.h).
 ##
 ## Compile contract (matches the C side):
-##   --os:standalone --cpu:powerpc64 --mm:none --noMain:on
+##   --os:standalone --cpu:powerpc --mm:none --noMain:on
+## PS3DK's PPU target is ELF64 + ILP32: use Nim's 32-bit `powerpc` model so
+## its generated C agrees with the PPU compiler's 32-bit C pointers.
 
 type
   Fb* {.bycopy.} = object            ## framebuffer slot (ps3_rsx2d_fb)
     width*: cint
     height*: cint
     id*: cint
-    ptr*: ptr uint32
+    pixels*: ptr uint32             ## C field `ptr`; `ptr` is a Nim keyword
     offset*: uint32
 
   Cmd* {.bycopy.} = object           ## command slot (ps3_rsx2d_cmd)
