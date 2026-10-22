@@ -4,11 +4,12 @@
 ##   --os:standalone --cpu:powerpc64 --mm:none --noMain:on
 
 type
-  Fb* {.bycopy.} = object            ## opaque framebuffer slot (ps3_rsx2d_fb)
-    address*: pointer
-    width*, height*: uint16
-    depth*, id*: uint8
-    depth_pitch*, depth_size*: uint32
+  Fb* {.bycopy.} = object            ## framebuffer slot (ps3_rsx2d_fb)
+    width*: cint
+    height*: cint
+    id*: cint
+    ptr*: ptr uint32
+    offset*: uint32
 
   Cmd* {.bycopy.} = object           ## command slot (ps3_rsx2d_cmd)
     kind*: uint32
@@ -22,18 +23,30 @@ const
   CmdTexQuadUi* = 4'u32
   UVScale* = 1024'u32
 
-proc initLib*(host: pointer, size: uint32): bool {.importc: "ps3_rsx2d_init", cdecl.}
+  Presentation30Hz* = 30
+  Presentation60Hz* = 60
+
+  ## Values from <rsx/gcm_sys.h>.
+  FlipHsync* = 1'u32
+  FlipVsync* = 2'u32
+
+proc initLib*(host: pointer, size: uint32): cint {.importc: "ps3_rsx2d_init", cdecl.}
 proc shutdownLib*() {.importc: "ps3_rsx2d_shutdown", cdecl.}
-proc getResolution*(w: ptr uint16, h: ptr uint16): bool {.importc: "ps3_rsx2d_get_resolution", cdecl.}
-proc addFramebuffer*(fb: ptr Fb, w: uint16, h: uint16, id: cint): bool {.importc: "ps3_rsx2d_add_framebuffer", cdecl.}
+proc getResolution*(w: ptr uint16, h: ptr uint16): cint {.importc: "ps3_rsx2d_get_resolution", cdecl.}
+proc addFramebuffer*(fb: ptr Fb, w: uint16, h: uint16, id: cint): cint {.importc: "ps3_rsx2d_add_framebuffer", cdecl.}
 proc bindFramebuffer*(fb: ptr Fb) {.importc: "ps3_rsx2d_bind_framebuffer", cdecl.}
 proc clear*(color: uint32) {.importc: "ps3_rsx2d_clear", cdecl.}
 proc draw*(cmds: ptr Cmd, count: cint) {.importc: "ps3_rsx2d_draw", cdecl.}
 proc flip*(id: cint) {.importc: "ps3_rsx2d_flip", cdecl.}
+proc present*(id: cint): cint {.importc: "ps3_rsx2d_present", cdecl.}
 proc waitFlip*() {.importc: "ps3_rsx2d_wait_flip", cdecl.}
-proc setTexture*(w: cint, h: cint, rgba: pointer) {.importc: "ps3_rsx2d_set_texture", cdecl.}
+proc setPresentationHz*(hz: cint): cint {.importc: "ps3_rsx2d_set_presentation_hz", cdecl.}
+proc getPresentationHz*(): cint {.importc: "ps3_rsx2d_get_presentation_hz", cdecl.}
+proc setFlipMode*(mode: uint32): cint {.importc: "ps3_rsx2d_set_flip_mode", cdecl.}
+proc getFlipMode*(): uint32 {.importc: "ps3_rsx2d_get_flip_mode", cdecl.}
+proc setTexture*(w: cint, h: cint, rgba: pointer): cint {.importc: "ps3_rsx2d_set_texture", cdecl.}
 proc clearTexture*() {.importc: "ps3_rsx2d_clear_texture", cdecl.}
-proc setUiTexture*(w: cint, h: cint, rgba: pointer) {.importc: "ps3_rsx2d_set_ui_texture", cdecl.}
+proc setUiTexture*(w: cint, h: cint, rgba: pointer): cint {.importc: "ps3_rsx2d_set_ui_texture", cdecl.}
 proc clearUiTexture*() {.importc: "ps3_rsx2d_clear_ui_texture", cdecl.}
 
 proc putRect*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint, color: uint32) =

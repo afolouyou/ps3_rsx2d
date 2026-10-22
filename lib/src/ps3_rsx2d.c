@@ -28,6 +28,11 @@ static gcmContextData *g_ctx;
 static u32 g_res_width;
 static u32 g_res_height;
 
+static int g_presentation_hz = PS3_RSX2D_PRESENTATION_60HZ;
+static int g_present_interval = 1;
+static u64 g_next_present_vblank;
+static u32 g_flip_mode = GCM_FLIP_VSYNC;
+
 static u32 g_depth_offset;
 static u32 g_depth_buffer_size;
 static void *g_depth_buffer;
@@ -329,7 +334,11 @@ int ps3_rsx2d_init(void *host_addr, uint32_t host_size)
     g_ctx = NULL;
     return 0;
   }
-  gcmSetFlipMode(GCM_FLIP_VSYNC);
+  g_presentation_hz = PS3_RSX2D_PRESENTATION_60HZ;
+  g_present_interval = 1;
+  g_next_present_vblank = 0;
+  g_flip_mode = GCM_FLIP_VSYNC;
+  gcmSetFlipMode(g_flip_mode);
 
   /* Z16 depth: 2 bytes per texel, exact-size allocation. */
   depth_size = (u32)resolution.width * (u32)resolution.height * 2u;
@@ -444,12 +453,86 @@ void ps3_rsx2d_wait_flip(void)
   gcmResetFlipStatus();
 }
 
+static int flip_buffer(int id)
+{
+  if (gcmSetFlip(g_ctx, id) != 0)
+    return 0;
+
+  rsxFlushBuffer(g_ctx);
+  gcmSetWaitFlip(g_ctx);
+  return 1;
+}
+
 void ps3_rsx2d_flip(int id)
 {
-  if (gcmSetFlip(g_ctx, id) == 0) {
-    rsxFlushBuffer(g_ctx);
-    gcmSetWaitFlip(g_ctx);
+  (void)flip_buffer(id);
+}
+
+int ps3_rsx2d_set_presentation_hz(int hz)
+{
+  if (hz != PS3_RSX2D_PRESENTATION_30HZ &&
+      hz != PS3_RSX2D_PRESENTATION_60HZ)
+    return 0;
+
+  g_presentation_hz = hz;
+  g_present_interval = (hz == PS3_RSX2D_PRESENTATION_30HZ) ? 2 : 1;
+  /* Present the next frame immediately, then keep the new cadence. */
+  g_next_present_vblank = 0;
+  return 1;
+}
+
+int ps3_rsx2d_get_presentation_hz(void)
+{
+  return g_presentation_hz;
+}
+
+int ps3_rsx2d_set_flip_mode(uint32_t mode)
+{
+  if (mode != GCM_FLIP_VSYNC && mode != GCM_FLIP_HSYNC)
+    return 0;
+
+  g_flip_mode = mode;
+  gcmSetFlipMode(mode);
+  return 1;
+}
+
+uint32_t ps3_rsx2d_get_flip_mode(void)
+{
+  return g_flip_mode;
+}
+
+int ps3_rsx2d_present(int id)
+{
+  u64 now;
+  u64 next;
+
+  if (g_present_interval < 1)
+    g_present_interval = 1;
+
+  now = gcmGetVBlankCount();
+  if (g_next_present_vblank == 0)
+    g_next_present_vblank = now;
+
+  /* Wait for the next scheduled vblank. If the caller fell behind (a long
+   * frame or a debugger pause), present immediately and resynchronize rather
+   * than building a backlog. */
+  now = gcmGetVBlankCount();
+  if (now < g_next_present_vblank) {
+    while (now < g_next_present_vblank) {
+      usleep(200);
+      now = gcmGetVBlankCount();
+    }
+  } else if (now > g_next_present_vblank) {
+    g_next_present_vblank = now;
   }
+
+  ps3_rsx2d_wait_flip();
+  if (!flip_buffer(id))
+    return 0;
+
+  next = gcmGetVBlankCount() + (u64)g_present_interval;
+  g_next_present_vblank = next;
+  return 1;
 }
 
 int ps3_rsx2d_add_framebuffer(ps3_rsx2d_fb *buffer, uint16_t width, uint16_t height, int id)

@@ -46,6 +46,16 @@ guest argv and cannot be driven by synthetic input:
 - `rsx2d_sample_sub_self` — boots with a sub-column already open;
   `tools/probe_sub_column.py` asserts its geometry.
 
+## Presentation cadence
+
+`ps3_rsx2d_present()` extends the old `ps3_rsx2d_flip()` path with a
+vblank-gated presentation rate. `ps3_rsx2d_set_presentation_hz(30)` presents
+every second vblank; `60` presents every vblank. The simulation can run at a
+different fixed rate, so 30 FPS rendering does not slow down game time.
+
+`ps3_rsx2d_set_flip_mode()` selects `GCM_FLIP_VSYNC` (default) or
+`GCM_FLIP_HSYNC`. HSYNC is a synchronization choice, not a 30 Hz switch.
+
 ## Notes
 
 `AGENTS.md` documents the layout in depth, and in particular the emulator

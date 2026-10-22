@@ -103,6 +103,26 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *cmds, int count);
 void ps3_rsx2d_flip(int id);
 void ps3_rsx2d_wait_flip(void);
 
+/* Presentation cadence. The renderer still uses GCM_FLIP_VSYNC by default;
+ * 30 Hz means "present every second vblank", while the game/simulation may
+ * continue to run at its own fixed rate. */
+#define PS3_RSX2D_PRESENTATION_30HZ 30
+#define PS3_RSX2D_PRESENTATION_60HZ 60
+
+/* Set the target presentation rate (30 or 60). Returns 1 on success. */
+int ps3_rsx2d_set_presentation_hz(int hz);
+int ps3_rsx2d_get_presentation_hz(void);
+
+/* Select a GCM flip mode. Valid modes are GCM_FLIP_VSYNC and GCM_FLIP_HSYNC
+ * from <rsx/gcm_sys.h>. Returns 1 on success. */
+int ps3_rsx2d_set_flip_mode(uint32_t mode);
+uint32_t ps3_rsx2d_get_flip_mode(void);
+
+/* Present a buffer at the configured cadence. Waits for the next target
+ * vblank and returns 1 after issuing the flip. Use this instead of
+ * ps3_rsx2d_flip when 30/60 control is desired. */
+int ps3_rsx2d_present(int id);
+
 /* Sprite texture for the TEXTURED_QUAD pass. Copies rgba (w*h*4) into
  * RSX local memory with a PPU->RSX cache sync. w/h must be > 0. */
 int ps3_rsx2d_set_texture(int width, int height, const void *rgba);

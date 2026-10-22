@@ -126,6 +126,12 @@ XDG_CACHE_HOME=$PWD/../../.cache python3 tools/probe_sub_column.py \
   and finally UI-atlas textured quads (`TEXTURED_QUAD_UI`, same vertex
   layout, sampling the *second* texture — see below).
   Pass order is fixed and independent of command order.
+- **Presentation cadence is separate from simulation.** `ps3_rsx2d_present(id)`
+  gates presentation on `gcmGetVBlankCount()`: 60 FPS presents every vblank and
+  30 FPS every second vblank. `ps3_rsx2d_set_presentation_hz()` changes the
+  cadence at a frame boundary; `ps3_rsx2d_set_flip_mode()` selects VSYNC or
+  HSYNC. HSYNC is **not** a 30 Hz mode. The game's simulation clock remains
+  independent and should use fixed steps.
 - **Two texture slots, one pipeline.** `ps3_rsx2d_set_texture()` owns the
   scene sprite atlas; `ps3_rsx2d_set_ui_texture()` owns a second, independent
   RGBA atlas for `TEXTURED_QUAD_UI`. Two reasons it is a separate allocation
