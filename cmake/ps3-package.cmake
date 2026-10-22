@@ -105,7 +105,7 @@ function(ps3_rsx2d_add_prx _tgt)
   add_custom_command(OUTPUT ${_obj}
     COMMAND ${_cc} -c -O2 -ffreestanding
             -fno-asynchronous-unwind-tables -fno-unwind-tables
-            -I${CMAKE_SOURCE_DIR}/lib/include -I${PS3DEV}/ppu/include
+            -I${CMAKE_SOURCE_DIR}/lib/include -I${PS3DK}/ppu/include
             ${ARG_SOURCE} -o ${_obj}
     DEPENDS ${ARG_SOURCE}
     COMMENT "PRX compile ${ARG_NAME}"

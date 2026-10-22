@@ -1,6 +1,14 @@
 include(${CMAKE_SOURCE_DIR}/cmake/ps3-package.cmake)
 
 set(RSX2D_SAMPLE_SOURCES main.c)
+set(RSX2D_SAMPLE_PRESENTATION_HZ "60" CACHE STRING
+    "Initial sample presentation rate (30 or 60 Hz)")
+set_property(CACHE RSX2D_SAMPLE_PRESENTATION_HZ PROPERTY STRINGS 30 60)
+if(NOT RSX2D_SAMPLE_PRESENTATION_HZ STREQUAL "30" AND
+   NOT RSX2D_SAMPLE_PRESENTATION_HZ STREQUAL "60")
+  message(FATAL_ERROR "RSX2D_SAMPLE_PRESENTATION_HZ must be 30 or 60")
+endif()
+add_compile_definitions(RSX2D_SAMPLE_PRESENTATION_HZ=${RSX2D_SAMPLE_PRESENTATION_HZ})
 
 if(RSX2D_NIM)
   find_program(NIM nim)
@@ -43,7 +51,7 @@ endif()
 add_executable(rsx2d_sample ${RSX2D_SAMPLE_SOURCES})
 target_include_directories(rsx2d_sample PRIVATE
   ${CMAKE_SOURCE_DIR}/lib/include
-  ${PS3DEV}/ppu/include
+  ${PS3DK}/ppu/include
   ${NIM_LIB})
 target_link_libraries(rsx2d_sample PRIVATE
   rsx2d rsx2d_quickmenu io rt lv2 m)
@@ -62,7 +70,7 @@ add_executable(rsx2d_sample_probe ${RSX2D_SAMPLE_SOURCES})
 target_compile_definitions(rsx2d_sample_probe PRIVATE RSX2D_PROBE=1)
 target_include_directories(rsx2d_sample_probe PRIVATE
   ${CMAKE_SOURCE_DIR}/lib/include
-  ${PS3DEV}/ppu/include
+  ${PS3DK}/ppu/include
   ${NIM_LIB})
 target_link_libraries(rsx2d_sample_probe PRIVATE
   rsx2d rsx2d_quickmenu io rt lv2 m)
@@ -75,7 +83,7 @@ add_executable(rsx2d_sample_manual ${RSX2D_SAMPLE_SOURCES})
 target_compile_definitions(rsx2d_sample_manual PRIVATE RSX2D_FRAME_CAP=0)
 target_include_directories(rsx2d_sample_manual PRIVATE
   ${CMAKE_SOURCE_DIR}/lib/include
-  ${PS3DEV}/ppu/include
+  ${PS3DK}/ppu/include
   ${NIM_LIB})
 target_link_libraries(rsx2d_sample_manual PRIVATE
   rsx2d rsx2d_quickmenu io rt lv2 m)
@@ -92,7 +100,7 @@ add_executable(rsx2d_sample_sub ${RSX2D_SAMPLE_SOURCES})
 target_compile_definitions(rsx2d_sample_sub PRIVATE RSX2D_BOOT_SUB=1)
 target_include_directories(rsx2d_sample_sub PRIVATE
   ${CMAKE_SOURCE_DIR}/lib/include
-  ${PS3DEV}/ppu/include
+  ${PS3DK}/ppu/include
   ${NIM_LIB})
 target_link_libraries(rsx2d_sample_sub PRIVATE
   rsx2d rsx2d_quickmenu io rt lv2 m)

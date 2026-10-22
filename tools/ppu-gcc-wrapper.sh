@@ -14,4 +14,15 @@ if [ -z "$PSL1GHT" ] || [ ! -x "$PSL1GHT/ppu/bin/powerpc64-ps3-elf-gcc" ]; then
   fi
 fi
 export PSL1GHT
+# PS3DK's current GCC specs resolve SDK archives through PS3DK while legacy
+# PSL1GHT specs use PSL1GHT. Export both so the same wrapper supports either
+# install layout.
+if [ -z "$PS3DK" ] || [ ! -d "$PS3DK/ppu" ]; then
+  if [ -d "$PSL1GHT/ps3dk/ppu" ]; then
+    PS3DK="$PSL1GHT/ps3dk"
+  else
+    PS3DK="$PSL1GHT"
+  fi
+fi
+export PS3DK
 exec "${PSL1GHT}/ppu/bin/powerpc64-ps3-elf-gcc" "$@"

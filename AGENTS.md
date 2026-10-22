@@ -27,6 +27,27 @@ cmake --build build --target install-local  # lib+header into $PS3DEV/ppu
 - `tools/ppu-gcc-wrapper.sh` is the compiler; it pins `PSL1GHT` because PSL1GHT's
   gcc specs read that env var at link time.
 
+### PS3DK source-stage prefix
+
+This workspace also accepts PS3DK's split layout directly: the compiler lives
+at `PS3DEV/ppu`, while SDK headers, archives and packaging runtime live at
+`PS3DEV/ps3dk`. `env.sh` and the CMake toolchain auto-detect the adjacent
+`sources/PS3DK/stage/ps3dev` prefix; no symlink-overlay is needed.
+
+After rebuilding PSL1GHT into that prefix, refresh the native Lv-2 runtime
+before making a SELF:
+
+```sh
+cd ../../sources/PS3DK
+./scripts/build-runtime-lv2.sh
+make -C tools/sprx-linker install PS3DEV="$PWD/stage/ps3dev" PS3DK="$PWD/stage/ps3dev/ps3dk"
+```
+
+The runtime replacement is mandatory: the legacy `lv2-crti.o` saves LR as a
+32-bit value but restores it as 64-bit, so RPCS3 faults immediately after
+`_init`. The native CRT and matching `sprxlinker` produce a bootable compact-
+OPD SELF.
+
 ### Environment repairs already applied (do not undo)
 
 - `sudo ln -sf /usr/lib/libjsoncpp.so.27 /usr/lib/libjsoncpp.so.26` — the system
@@ -255,7 +276,8 @@ as *held* state so the menu's own auto-repeat (400ms delay / 90ms rate) scrolls
 continuously; **LEFT/RIGHT** are held too and cycle the value on `QM_KIND_CYCLE`
 rows; **CROSS** activates the selected `ACTION`/`CYCLE` row while the menu is
 open and doubles as the sample's texture toggle only when the menu is closed;
-**CIRCLE / TRIANGLE** close, **START** quits. All other buttons are
+**CIRCLE / TRIANGLE** close, **SELECT** switches the sample between 30 and 60
+Hz presentation, and **START** quits. All other buttons are
 edge-detected against a `static prev_*` triple. `ioPadInit(7)` once, before the
 loop. The library never touches input.
 

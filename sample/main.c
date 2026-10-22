@@ -1,7 +1,8 @@
 /* rsx2d sample — exercises the full lib path:
  *   init -> 2 display buffers -> textured sprite + colored quads -> flip
  * plus the Quick Menu layer, opened with L1/R1.
- *   pad: LEFT/RIGHT switch scene when the menu is closed, START quits.
+ *   pad: LEFT/RIGHT switch scene when the menu is closed, SELECT switches
+ *        presentation between 60 and 30 Hz, START quits.
  *        L1/R1 toggle the Quick Menu; inside it UP/DOWN navigate (hold to
  *        scroll), LEFT/RIGHT cycle the value on CYCLE rows, CROSS activates
  *        an ACTION row or advances a CYCLE row, CIRCLE/TRIANGLE close.
@@ -63,6 +64,10 @@ typedef struct rsx2d_victim_api {
 #define TEX_W 64
 #define TEX_H 64
 
+#ifndef RSX2D_SAMPLE_PRESENTATION_HZ
+#define RSX2D_SAMPLE_PRESENTATION_HZ 60
+#endif
+
 #ifdef RSX2D_NIM
 /* Frame builder implemented in Nim (nim/sample.nim) — proves the lib is
  * consumable from a Nim module compiled to C and linked into the same ELF. */
@@ -76,6 +81,7 @@ extern const char *rsx2d_nim_tag(void);
 typedef struct {
   int quit;
   int scene_flip;
+  int presentation_toggle;
   int cross;
   int up, down, left, right, circle, triangle, l1, r1;
 } pad_input;
@@ -103,6 +109,7 @@ static void read_pad(pad_input *in)
 
     in->quit = data.BTN_START;
     in->scene_flip = (data.BTN_LEFT || data.BTN_RIGHT) && !(prev.BTN_LEFT || prev.BTN_RIGHT);
+    in->presentation_toggle = data.BTN_SELECT && !prev.BTN_SELECT;
     in->cross = data.BTN_CROSS && !prev.BTN_CROSS;
     in->up = data.BTN_UP; /* held: qm_input applies its own auto-repeat */
     in->down = data.BTN_DOWN;
@@ -1070,6 +1077,13 @@ int main(s32 argc, const char *argv[])
 
   ps3_rsx2d_flip(MAX_BUFFERS - 1);
 
+  int presentation_hz = RSX2D_SAMPLE_PRESENTATION_HZ;
+  if (!ps3_rsx2d_set_presentation_hz(presentation_hz)) {
+    fprintf(stderr, "rsx2d: unsupported presentation rate %d\n", presentation_hz);
+    return 1;
+  }
+  fprintf(stderr, "[PRESENT] %d Hz (SELECT toggles 30/60)\n", presentation_hz);
+
   /* XMB transition tracking: remember whether the Quick Menu was open before
    * the system menu (PS button) grabbed the screen so it can be restored on
    * close. */
@@ -1105,6 +1119,12 @@ int main(s32 argc, const char *argv[])
     xmb_prev = xmb_active;
 
     if (!xmb_active) {
+      if (in.presentation_toggle) {
+        presentation_hz = presentation_hz == 60 ? 30 : 60;
+        ps3_rsx2d_set_presentation_hz(presentation_hz);
+        fprintf(stderr, "[PRESENT] switched to %d Hz\n", presentation_hz);
+      }
+
       qm_input(&menu, in.up, in.down, in.left, in.right, in.cross,
                in.circle, in.triangle, in.l1, in.r1);
 
@@ -1179,7 +1199,6 @@ int main(s32 argc, const char *argv[])
     }
     qm_update(&menu);
 
-    ps3_rsx2d_wait_flip();
     ps3_rsx2d_bind_framebuffer(&fb[current]);
 
     /* background bars */
@@ -1280,7 +1299,10 @@ int main(s32 argc, const char *argv[])
 
     ps3_rsx2d_clear(bg);
     ps3_rsx2d_draw(cmds, count);
-    ps3_rsx2d_flip(fb[current].id);
+    if (!ps3_rsx2d_present(fb[current].id)) {
+      fprintf(stderr, "rsx2d: present failed\n");
+      quit = 1;
+    }
 
     current = (current + 1) % MAX_BUFFERS;
   }

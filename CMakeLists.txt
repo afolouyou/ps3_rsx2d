@@ -11,7 +11,7 @@ project(ps3_rsx2d VERSION 0.1.0 LANGUAGES C ASM)
 #
 # Targets: rsx2d (static lib), rsx2d_quickmenu (UI layer),
 #          rsx2d_sample (SELF), rsx2d_sample_pkg (NPDRM pkg),
-#          install-local (copies lib+headers into $PS3DEV/ppu).
+#          install-local (copies lib+headers into $PS3DK/ppu).
 
 option(RSX2D_NIM "Build the Nim sample (requires nim(1) on PATH)" ON)
 
@@ -37,6 +37,8 @@ endif()
 if(NOT PS3DEV)
   if(EXISTS "/opt/ps3dev/ppu/bin/powerpc64-ps3-elf-gcc")
     set(PS3DEV "/opt/ps3dev")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../sources/PS3DK/stage/ps3dev/ppu/bin/powerpc64-ps3-elf-gcc")
+    set(PS3DEV "${CMAKE_CURRENT_SOURCE_DIR}/../../sources/PS3DK/stage/ps3dev")
   else()
     set(PS3DEV "/home/folou/.local/container/arch-build/ps3dev")
   endif()
@@ -44,9 +46,22 @@ endif()
 if(NOT EXISTS "${PS3DEV}/ppu/bin/powerpc64-ps3-elf-gcc")
   message(FATAL_ERROR "PS3DEV toolchain not found at ${PS3DEV} (run: . ./env.sh)")
 endif()
+if(NOT DEFINED PS3DK)
+  if(EXISTS "${PS3DEV}/ps3dk/ppu")
+    set(PS3DK "${PS3DEV}/ps3dk")
+  else()
+    set(PS3DK "${PS3DEV}")
+  endif()
+endif()
+if(NOT EXISTS "${PS3DK}/ppu/include")
+  message(FATAL_ERROR "PS3DK headers not found at ${PS3DK}/ppu/include")
+endif()
 
 add_compile_options(-Wall)
 add_compile_definitions($<$<BOOL:${RSX2D_NIM}>:RSX2D_NIM>)
+# External in-tree modules still name only the compiler prefix in their own
+# CMake files. Make the SDK headers inherited by those targets as well.
+include_directories(SYSTEM "${PS3DK}/ppu/include")
 
 set(RSX2D_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/lib/include" CACHE PATH
   "ps3_rsx2d public include dir for external ui modules")
@@ -63,18 +78,18 @@ add_subdirectory(sample)
 
 add_custom_target(install-local
   COMMAND ${CMAKE_COMMAND} -E copy
-          $<TARGET_FILE:rsx2d> ${PS3DEV}/ppu/lib/libps3_rsx2d.a
+          $<TARGET_FILE:rsx2d> ${PS3DK}/ppu/lib/libps3_rsx2d.a
   COMMAND ${CMAKE_COMMAND} -E copy
-          $<TARGET_FILE:rsx2d_quickmenu> ${PS3DEV}/ppu/lib/libps3_rsx2d_quickmenu.a
+          $<TARGET_FILE:rsx2d_quickmenu> ${PS3DK}/ppu/lib/libps3_rsx2d_quickmenu.a
   COMMAND ${CMAKE_COMMAND} -E copy
           ${CMAKE_CURRENT_SOURCE_DIR}/lib/include/ps3_rsx2d.h
-          ${PS3DEV}/ppu/include/ps3_rsx2d.h
+          ${PS3DK}/ppu/include/ps3_rsx2d.h
   COMMAND ${CMAKE_COMMAND} -E copy
           ${CMAKE_CURRENT_SOURCE_DIR}/lib/include/ps3_rsx2d_ui.h
-          ${PS3DEV}/ppu/include/ps3_rsx2d_ui.h
+          ${PS3DK}/ppu/include/ps3_rsx2d_ui.h
   COMMAND ${CMAKE_COMMAND} -E copy
           ${RSX2D_QUICKMENU_DIR}/quickmenu.h
-          ${PS3DEV}/ppu/include/quickmenu.h
-  COMMENT "Install rsx2d + quickmenu libs and headers into ${PS3DEV}"
+          ${PS3DK}/ppu/include/quickmenu.h
+  COMMENT "Install rsx2d + quickmenu libs and headers into ${PS3DK}"
   DEPENDS rsx2d rsx2d_quickmenu
   VERBATIM)

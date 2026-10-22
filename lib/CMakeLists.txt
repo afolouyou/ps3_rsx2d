@@ -6,8 +6,8 @@ target_include_directories(rsx2d
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
   PRIVATE
-    ${PS3DEV}/ppu/include
-    ${PS3DEV}/ppu/include/simdmath)
+    ${PS3DK}/ppu/include
+    ${PS3DK}/ppu/include/simdmath)
 
 # The lib itself only needs libgcm_sys (mm/init), librsx (emitters) and the
 # CRT.  Consumer link surface is kept minimal; the sample adds the rest.
