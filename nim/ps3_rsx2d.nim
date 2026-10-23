@@ -24,6 +24,8 @@ const
   CmdBlendRect* = 3'u32
   CmdTexQuadUi* = 4'u32
   CmdTexQuadAlpha* = 5'u32
+  CmdSetClip* = 6'u32
+  CmdResetClip* = 7'u32
   UVScale* = 1024'u32
   TextureSlotShift* = 8'u32
 
@@ -73,6 +75,14 @@ proc putQuadAlpha*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
                    u0, v0, u1, v1: cint, color: uint32) =
   cmds[i] = Cmd(kind: CmdTexQuadAlpha, x: x, y: y, w: w, h: h,
                 u0: u0, v0: v0, u1: u1, v1: v1, color: color)
+
+proc putClip*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint) =
+  cmds[i] = Cmd(kind: CmdSetClip, x: x, y: y, w: w, h: h,
+                u0: 0, v0: 0, u1: 0, v1: 0, color: 0)
+
+proc putResetClip*(cmds: ptr UncheckedArray[Cmd], i: int) =
+  cmds[i] = Cmd(kind: CmdResetClip, x: 0, y: 0, w: 0, h: 0,
+                u0: 0, v0: 0, u1: 0, v1: 0, color: 0)
 
 proc putBlend*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
                argb: uint32) =

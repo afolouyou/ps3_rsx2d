@@ -56,6 +56,10 @@
  * byte of color is honored; RGB remains a tint. This is separate from the
  * legacy opaque TEXTURED_QUAD so bare 0xRRGGBB sprite callers stay valid. */
 #define PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA 5u
+/* State commands: x/y/w/h define a scissor in framebuffer pixels; RESET
+ * restores the full framebuffer. They emit no geometry. */
+#define PS3_RSX2D_CMD_SET_CLIP 6u
+#define PS3_RSX2D_CMD_RESET_CLIP 7u
 
 /* Texture slot is encoded in the high bits of kind, keeping the command ABI
  * stable. Slot code zero selects the legacy default (scene=0, UI=1); use the

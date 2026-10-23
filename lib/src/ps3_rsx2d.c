@@ -717,6 +717,7 @@ typedef struct ps3_rsx2d_draw_run {
   u8 kind;
   u8 alpha;
   u8 texture_slot;
+  u16 clip_x, clip_y, clip_w, clip_h;
 } ps3_rsx2d_draw_run;
 
 /* Singleton renderer: frame submission is not re-entrant, so keeping the
@@ -749,6 +750,7 @@ static void rect_pass_draw(void *verts, int first_quad, int quads)
 void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
 {
   int i, runs_n = 0, fill_count = 0, blend_count = 0, tex_count = 0, ui_count = 0;
+  int clip_x = 0, clip_y = 0, clip_w = (int)g_res_width, clip_h = (int)g_res_height;
   u16 x = 0, y = 0, w = (u16)g_res_width, h = (u16)g_res_height;
   f32 min = 0.0f, max = 1.0f, scale[4], offset[4];
 
@@ -770,6 +772,20 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
     int slot = -1;
     u8 alpha = (u8)(c->color >> 24);
 
+    if (kind == PS3_RSX2D_CMD_RESET_CLIP) {
+      clip_x = 0; clip_y = 0; clip_w = (int)g_res_width; clip_h = (int)g_res_height;
+      continue;
+    }
+    if (kind == PS3_RSX2D_CMD_SET_CLIP) {
+      int right, bottom;
+      clip_x = c->x < 0 ? 0 : c->x; clip_y = c->y < 0 ? 0 : c->y;
+      right = c->x + c->w; bottom = c->y + c->h;
+      if (right > (int)g_res_width) right = (int)g_res_width;
+      if (bottom > (int)g_res_height) bottom = (int)g_res_height;
+      clip_w = right > clip_x ? right - clip_x : 0;
+      clip_h = bottom > clip_y ? bottom - clip_y : 0;
+      continue;
+    }
     if (kind == PS3_RSX2D_CMD_FILL_RECT && fill_count < PS3_RSX2D_MAX_CMDS) {
       emit_fill((float *)g_fill_verts + fill_count * 4 * PS3_RSX2D_FILL_FLOATS,
                 c->x, c->y, c->w, c->h, c->color);
@@ -793,6 +809,8 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
 
     if (runs_n > 0 && g_draw_runs[runs_n - 1].kind == kind &&
         g_draw_runs[runs_n - 1].texture_slot == texture_slot &&
+        g_draw_runs[runs_n - 1].clip_x == (u16)clip_x && g_draw_runs[runs_n - 1].clip_y == (u16)clip_y &&
+        g_draw_runs[runs_n - 1].clip_w == (u16)clip_w && g_draw_runs[runs_n - 1].clip_h == (u16)clip_h &&
         ((kind != PS3_RSX2D_CMD_BLEND_RECT &&
           kind != PS3_RSX2D_CMD_TEXTURED_QUAD_UI &&
           kind != PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA) ||
@@ -804,6 +822,8 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
       g_draw_runs[runs_n].kind = (u8)kind;
       g_draw_runs[runs_n].alpha = alpha;
       g_draw_runs[runs_n].texture_slot = texture_slot;
+      g_draw_runs[runs_n].clip_x = (u16)clip_x; g_draw_runs[runs_n].clip_y = (u16)clip_y;
+      g_draw_runs[runs_n].clip_w = (u16)clip_w; g_draw_runs[runs_n].clip_h = (u16)clip_h;
       runs_n++;
     }
   }
@@ -828,6 +848,8 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
     void *texture_mem = NULL;
     u32 texture_offset = 0;
     int texture_w = 0, texture_h = 0;
+    if (run->clip_w == 0 || run->clip_h == 0) continue;
+    rsxSetScissor(g_ctx, run->clip_x, run->clip_y, run->clip_w, run->clip_h);
     switch (run->kind) {
     case PS3_RSX2D_CMD_FILL_RECT:
       rsxSetBlendEnable(g_ctx, GCM_FALSE);
