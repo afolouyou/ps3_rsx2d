@@ -139,14 +139,15 @@ XDG_CACHE_HOME=$PWD/../../.cache python3 tools/probe_sub_column.py \
   the app's own `memalign`'d region (sample uses 32 MiB); buffers and texture are
   carved from it. No `malloc` in the library.
 - **Command list API.** The app fills `ps3_rsx2d_cmd[]` each frame and
-  `ps3_rsx2d_draw()` splits it into **four** GPU passes: opaque fill quads
+  `ps3_rsx2d_draw()` preserves submission order as contiguous compatible GPU runs: opaque fill quads
   (`FILL_RECT`, 7 floats/vertex, blend **off**), translucent quads
   (`BLEND_RECT`, color `0xAARRGGBB`, drawn in per-alpha runs via constant-color
   blending), then textured quads (`TEXTURED_QUAD`, 9 floats/vertex, half-float
   UVs in `PS3_RSX2D_UV_SCALE=1024` units, src-alpha blend, `A8R8G8B8` LINEAR),
   and finally UI-atlas textured quads (`TEXTURED_QUAD_UI`, same vertex
   layout, sampling the *second* texture — see below).
-  Pass order is fixed and independent of command order.
+  A run changes pipeline only when its submitted kind/alpha changes; callers
+  submit background-to-foreground, enabling layer order and y-sort.
 - **Presentation cadence is separate from simulation.** `ps3_rsx2d_present(id)`
   gates presentation on `gcmGetVBlankCount()`: 60 FPS presents every vblank and
   30 FPS every second vblank. `ps3_rsx2d_set_presentation_hz()` changes the

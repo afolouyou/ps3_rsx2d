@@ -5,8 +5,10 @@
 
 /* rsx2d — 2D renderer for the PS3 RSX (PSL1GHT legacy surface).
  *
- * Command-list draw API: the app fills ps3_rsx2d_cmd[] per frame and
- * ps3_rsx2d_draw() splits it into four GPU passes:
+ * Command-list draw API: the app fills ps3_rsx2d_cmd[] per frame. Commands
+ * are emitted into per-kind vertex streams, then drawn as contiguous runs in
+ * their original order. This preserves explicit layer and y-sort order while
+ * still batching adjacent compatible commands:
  *   - PS3_RSX2D_CMD_FILL_RECT     : solid color quads, blend off
  *   - PS3_RSX2D_CMD_BLEND_RECT    : translucent quads, alpha from the color
  *                                   field (0xAARRGGBB); drawn in per-alpha
@@ -15,15 +17,11 @@
  *                                   (single RGBA atlas), src-alpha blend
  *   - PS3_RSX2D_CMD_TEXTURED_QUAD_UI : the same, but sampling the second,
  *                                   independently allocated texture owned by
- *                                   ps3_rsx2d_set_ui_texture(); drawn last
+ *                                   ps3_rsx2d_set_ui_texture()
  *
  * Two independent RGBA textures exist so a UI layer can own its own atlas
- * (icon sheet, panel chrome) without fighting the scene for one allocation,
- * and without the two passes' commands interleaving: each pass consumes its
- * own kind and draws from its own vertices, so the UI atlas is never sampled
- * with the scene's UVs. The second pass reuses the same shader pair and
- * texture unit 0, just reloaded between draws, so there is no new pipeline
- * state and no extra sampler setup cost per frame.
+ * (icon sheet, panel chrome) without fighting the scene for one allocation.
+ * Texture unit 0 is reloaded as a run changes atlas.
  *
  * Alpha differs between the two textured kinds on purpose. TEXTURED_QUAD is
  * always fully opaque, whatever the alpha byte of the command color, so a
@@ -44,9 +42,8 @@
  * display-buffer surface; NV4097_SET_BLEND_COLOR is packed 0xAARRGGBB and
  * works in both RPCS3 and real GCM.
  *
- * Pass order is fixed and independent of the order of the commands in the
- * array, so a translucent panel always lands above the opaque background and
- * below the sprites, and the UI texture's quads land above everything else.
+ * Submission order is significant: callers must submit background-to-
+ * foreground. A UI quad only lands above a sprite if it is submitted after it.
  *
  * No text, no HTML, no external assets. Singleton context.
  */
