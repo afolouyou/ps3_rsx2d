@@ -57,6 +57,16 @@
  * legacy opaque TEXTURED_QUAD so bare 0xRRGGBB sprite callers stay valid. */
 #define PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA 5u
 
+/* Texture slot is encoded in the high bits of kind, keeping the command ABI
+ * stable. Slot code zero selects the legacy default (scene=0, UI=1); use the
+ * helpers below to select any explicit slot 0..7. */
+#define PS3_RSX2D_TEXTURE_SLOTS 8u
+#define PS3_RSX2D_CMD_KIND_MASK 0xffu
+#define PS3_RSX2D_CMD_TEXTURE_SLOT_SHIFT 8u
+#define PS3_RSX2D_CMD_TEXTURE_SLOT_MASK (0x0fu << PS3_RSX2D_CMD_TEXTURE_SLOT_SHIFT)
+#define PS3_RSX2D_CMD_WITH_TEXTURE(kind, slot) \
+  ((uint32_t)(kind) | (((uint32_t)(slot) + 1u) << PS3_RSX2D_CMD_TEXTURE_SLOT_SHIFT))
+
 /* Fixed-point UV encoding used by TEXTURED_QUAD and TEXTURED_QUAD_UI
  * (matches the old glyph path): u0..v1 are 16:0 fixed point over [0, 1] in
  * PS3_RSX2D_UV_SCALE units (e.g. u0=0 takes 0, u1=PS3_RSX2D_UV_SCALE takes
@@ -136,5 +146,10 @@ void ps3_rsx2d_clear_texture(void);
  * While no UI texture is set, TEXTURED_QUAD_UI commands are skipped. */
 int ps3_rsx2d_set_ui_texture(int width, int height, const void *rgba);
 void ps3_rsx2d_clear_ui_texture(void);
+
+/* General atlas slots. Slots 0 and 1 are the legacy scene/UI textures;
+ * callers may use slots 2..7 for map sheets, portrait sheets, etc. */
+int ps3_rsx2d_set_texture_slot(int slot, int width, int height, const void *rgba);
+void ps3_rsx2d_clear_texture_slot(int slot);
 
 #endif /* PS3_RSX2D_H */

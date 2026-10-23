@@ -1057,6 +1057,10 @@ int main(s32 argc, const char *argv[])
     return 1;
   make_checker(tex, TEX_W, TEX_H);
   ps3_rsx2d_set_texture(TEX_W, TEX_H, tex);
+  if (!ps3_rsx2d_set_texture_slot(2, TEX_W, TEX_H, tex)) {
+    fprintf(stderr, "rsx2d: atlas slot 2 failed\n");
+    return 1;
+  }
 
   /* Quick Menu icon sheet: owned by the menu (baked into the module), uploaded
    * into the renderer's second atlas. The menu owns no GPU state, so this is

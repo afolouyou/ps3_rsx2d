@@ -25,6 +25,7 @@ const
   CmdTexQuadUi* = 4'u32
   CmdTexQuadAlpha* = 5'u32
   UVScale* = 1024'u32
+  TextureSlotShift* = 8'u32
 
   Presentation30Hz* = 30
   Presentation60Hz* = 60
@@ -48,6 +49,7 @@ proc getPresentationHz*(): cint {.importc: "ps3_rsx2d_get_presentation_hz", cdec
 proc setFlipMode*(mode: uint32): cint {.importc: "ps3_rsx2d_set_flip_mode", cdecl.}
 proc getFlipMode*(): uint32 {.importc: "ps3_rsx2d_get_flip_mode", cdecl.}
 proc setTexture*(w: cint, h: cint, rgba: pointer): cint {.importc: "ps3_rsx2d_set_texture", cdecl.}
+proc setTextureSlot*(slot, w, h: cint, rgba: pointer): cint {.importc: "ps3_rsx2d_set_texture_slot", cdecl.}
 proc clearTexture*() {.importc: "ps3_rsx2d_clear_texture", cdecl.}
 proc setUiTexture*(w: cint, h: cint, rgba: pointer): cint {.importc: "ps3_rsx2d_set_ui_texture", cdecl.}
 proc clearUiTexture*() {.importc: "ps3_rsx2d_clear_ui_texture", cdecl.}

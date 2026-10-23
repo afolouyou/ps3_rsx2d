@@ -131,6 +131,26 @@ static u32 g_ui_cap;
 static int g_ui_w;
 static int g_ui_h;
 
+typedef struct ps3_rsx2d_texture_slot {
+  void *mem;
+  u32 offset;
+  u32 cap;
+  int w;
+  int h;
+} ps3_rsx2d_texture_slot;
+
+static ps3_rsx2d_texture_slot g_extra_tex[PS3_RSX2D_TEXTURE_SLOTS - 2u];
+
+static int texture_slot_get(int slot, void **mem, u32 *offset, int *w, int *h)
+{
+  ps3_rsx2d_texture_slot *t;
+  if (slot == 0) { *mem = g_tex_mem; *offset = g_tex_offset; *w = g_tex_w; *h = g_tex_h; return g_tex_mem != NULL; }
+  if (slot == 1) { *mem = g_ui_mem; *offset = g_ui_offset; *w = g_ui_w; *h = g_ui_h; return g_ui_mem != NULL; }
+  if (slot < 2 || slot >= (int)PS3_RSX2D_TEXTURE_SLOTS) return 0;
+  t = &g_extra_tex[slot - 2]; *mem = t->mem; *offset = t->offset; *w = t->w; *h = t->h;
+  return t->mem != NULL;
+}
+
 static int pipeline_init(void)
 {
   void *fp_ucode = NULL;
@@ -267,6 +287,11 @@ static int pipeline_init(void)
 
 static void pipeline_free(void)
 {
+  int i;
+  for (i = 0; i < (int)(PS3_RSX2D_TEXTURE_SLOTS - 2u); i++) {
+    if (g_extra_tex[i].mem) rsxFree(g_extra_tex[i].mem);
+    memset(&g_extra_tex[i], 0, sizeof(g_extra_tex[i]));
+  }
   if (g_blend_verts)
     rsxFree(g_blend_verts);
   if (g_texui_fp_ucode_mem)
@@ -691,6 +716,7 @@ typedef struct ps3_rsx2d_draw_run {
   u16 count;
   u8 kind;
   u8 alpha;
+  u8 texture_slot;
 } ps3_rsx2d_draw_run;
 
 /* Singleton renderer: frame submission is not re-entrant, so keeping the
@@ -737,41 +763,47 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
    * the inexpensive one-draw batch for an ordinary run of like commands. */
   for (i = 0; i < count; i++) {
     const ps3_rsx2d_cmd *c = &commands[i];
+    u32 kind = c->kind & PS3_RSX2D_CMD_KIND_MASK;
+    u32 slot_code = (c->kind & PS3_RSX2D_CMD_TEXTURE_SLOT_MASK) >> PS3_RSX2D_CMD_TEXTURE_SLOT_SHIFT;
+    u8 texture_slot = (u8)(slot_code ? slot_code - 1u :
+                            (kind == PS3_RSX2D_CMD_TEXTURED_QUAD_UI ? 1u : 0u));
     int slot = -1;
     u8 alpha = (u8)(c->color >> 24);
 
-    if (c->kind == PS3_RSX2D_CMD_FILL_RECT && fill_count < PS3_RSX2D_MAX_CMDS) {
+    if (kind == PS3_RSX2D_CMD_FILL_RECT && fill_count < PS3_RSX2D_MAX_CMDS) {
       emit_fill((float *)g_fill_verts + fill_count * 4 * PS3_RSX2D_FILL_FLOATS,
                 c->x, c->y, c->w, c->h, c->color);
       slot = fill_count++;
-    } else if (c->kind == PS3_RSX2D_CMD_BLEND_RECT && blend_count < PS3_RSX2D_MAX_BLEND_QUADS) {
+    } else if (kind == PS3_RSX2D_CMD_BLEND_RECT && blend_count < PS3_RSX2D_MAX_BLEND_QUADS) {
       emit_fill((float *)g_blend_verts + blend_count * 4 * PS3_RSX2D_FILL_FLOATS,
                 c->x, c->y, c->w, c->h, c->color);
       slot = blend_count++;
-    } else if ((c->kind == PS3_RSX2D_CMD_TEXTURED_QUAD ||
-                c->kind == PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA) &&
+    } else if ((kind == PS3_RSX2D_CMD_TEXTURED_QUAD ||
+                kind == PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA) &&
                tex_count < PS3_RSX2D_MAX_TEX_QUADS) {
       emit_texquad((float *)g_tex_verts + tex_count * 4 * PS3_RSX2D_TEX_FLOATS, c,
-                   c->kind == PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA);
+                   kind == PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA);
       slot = tex_count++;
-    } else if (c->kind == PS3_RSX2D_CMD_TEXTURED_QUAD_UI && ui_count < PS3_RSX2D_MAX_TEX_QUADS) {
+    } else if (kind == PS3_RSX2D_CMD_TEXTURED_QUAD_UI && ui_count < PS3_RSX2D_MAX_TEX_QUADS) {
       emit_texquad((float *)g_ui_verts + ui_count * 4 * PS3_RSX2D_TEX_FLOATS, c, 1);
       slot = ui_count++;
     }
     if (slot < 0)
       continue;
 
-    if (runs_n > 0 && g_draw_runs[runs_n - 1].kind == c->kind &&
-        ((c->kind != PS3_RSX2D_CMD_BLEND_RECT &&
-          c->kind != PS3_RSX2D_CMD_TEXTURED_QUAD_UI &&
-          c->kind != PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA) ||
+    if (runs_n > 0 && g_draw_runs[runs_n - 1].kind == kind &&
+        g_draw_runs[runs_n - 1].texture_slot == texture_slot &&
+        ((kind != PS3_RSX2D_CMD_BLEND_RECT &&
+          kind != PS3_RSX2D_CMD_TEXTURED_QUAD_UI &&
+          kind != PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA) ||
          g_draw_runs[runs_n - 1].alpha == alpha)) {
       g_draw_runs[runs_n - 1].count++;
     } else {
       g_draw_runs[runs_n].first = (u16)slot;
       g_draw_runs[runs_n].count = 1;
-      g_draw_runs[runs_n].kind = (u8)c->kind;
+      g_draw_runs[runs_n].kind = (u8)kind;
       g_draw_runs[runs_n].alpha = alpha;
+      g_draw_runs[runs_n].texture_slot = texture_slot;
       runs_n++;
     }
   }
@@ -793,6 +825,9 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
   for (i = 0; i < runs_n; i++) {
     const ps3_rsx2d_draw_run *run = &g_draw_runs[i];
     u32 ca = (u32)run->alpha << 24;
+    void *texture_mem = NULL;
+    u32 texture_offset = 0;
+    int texture_w = 0, texture_h = 0;
     switch (run->kind) {
     case PS3_RSX2D_CMD_FILL_RECT:
       rsxSetBlendEnable(g_ctx, GCM_FALSE);
@@ -808,16 +843,16 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
       rect_pass_draw(g_blend_verts, run->first, run->count);
       break;
     case PS3_RSX2D_CMD_TEXTURED_QUAD:
-      if (g_tex_mem == NULL || g_tex_w <= 0 || g_tex_h <= 0) break;
-      tex_pass_begin(g_tex_mem, g_tex_offset, g_tex_w, g_tex_h, g_tex_fp, g_tex_fp_offset);
+      if (!texture_slot_get(run->texture_slot, &texture_mem, &texture_offset, &texture_w, &texture_h) || texture_w <= 0 || texture_h <= 0) break;
+      tex_pass_begin(texture_mem, texture_offset, texture_w, texture_h, g_tex_fp, g_tex_fp_offset);
       tex_pass_draw(g_tex_verts, run->first, run->count);
       break;
     case PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA:
-      if (ca == 0u || g_tex_mem == NULL || g_tex_w <= 0 || g_tex_h <= 0) break;
+      if (ca == 0u || !texture_slot_get(run->texture_slot, &texture_mem, &texture_offset, &texture_w, &texture_h) || texture_w <= 0 || texture_h <= 0) break;
       /* RPCS3 ignores ordinary fragment SRC_ALPHA on the display buffer.
        * texui provides a stable texel-alpha cutout; the command alpha fades
        * that cutout through the constant-alpha blend register. */
-      tex_pass_begin(g_tex_mem, g_tex_offset, g_tex_w, g_tex_h,
+      tex_pass_begin(texture_mem, texture_offset, texture_w, texture_h,
                      g_texui_fp, g_texui_fp_offset);
       rsxSetBlendColor(g_ctx, ca, ca);
       rsxSetBlendFunc(g_ctx, GCM_CONSTANT_ALPHA, GCM_ONE_MINUS_CONSTANT_ALPHA,
@@ -827,8 +862,8 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
       tex_pass_draw(g_tex_verts, run->first, run->count);
       break;
     case PS3_RSX2D_CMD_TEXTURED_QUAD_UI:
-      if (ca == 0u || g_ui_mem == NULL || g_ui_w <= 0 || g_ui_h <= 0) break;
-      tex_pass_begin(g_ui_mem, g_ui_offset, g_ui_w, g_ui_h, g_texui_fp, g_texui_fp_offset);
+      if (ca == 0u || !texture_slot_get(run->texture_slot, &texture_mem, &texture_offset, &texture_w, &texture_h) || texture_w <= 0 || texture_h <= 0) break;
+      tex_pass_begin(texture_mem, texture_offset, texture_w, texture_h, g_texui_fp, g_texui_fp_offset);
       rsxSetBlendColor(g_ctx, ca, ca);
       rsxSetBlendFunc(g_ctx, GCM_CONSTANT_ALPHA, GCM_ONE_MINUS_CONSTANT_ALPHA,
                       GCM_CONSTANT_ALPHA, GCM_ONE_MINUS_CONSTANT_ALPHA);
@@ -927,4 +962,31 @@ void ps3_rsx2d_clear_ui_texture(void)
   g_ui_cap = 0;
   g_ui_w = 0;
   g_ui_h = 0;
+}
+
+int ps3_rsx2d_set_texture_slot(int slot, int width, int height, const void *rgba)
+{
+  ps3_rsx2d_texture_slot *t;
+  u32 size;
+  if (slot == 0) return ps3_rsx2d_set_texture(width, height, rgba);
+  if (slot == 1) return ps3_rsx2d_set_ui_texture(width, height, rgba);
+  if (slot < 2 || slot >= (int)PS3_RSX2D_TEXTURE_SLOTS || rgba == NULL || width <= 0 || height <= 0) return 0;
+  t = &g_extra_tex[slot - 2]; size = (u32)width * (u32)height * 4u;
+  if (t->mem == NULL || size > t->cap) {
+    void *mem = rsxMemalign(64, size);
+    if (mem == NULL) return 0;
+    if (t->mem) rsxFree(t->mem);
+    t->mem = mem; t->cap = size;
+    if (rsxAddressToOffset(t->mem, &t->offset) != 0) { rsxFree(t->mem); memset(t, 0, sizeof(*t)); return 0; }
+  }
+  memcpy(t->mem, rgba, size); t->w = width; t->h = height; return 1;
+}
+
+void ps3_rsx2d_clear_texture_slot(int slot)
+{
+  ps3_rsx2d_texture_slot *t;
+  if (slot == 0) { ps3_rsx2d_clear_texture(); return; }
+  if (slot == 1) { ps3_rsx2d_clear_ui_texture(); return; }
+  if (slot < 2 || slot >= (int)PS3_RSX2D_TEXTURE_SLOTS) return;
+  t = &g_extra_tex[slot - 2]; if (t->mem) rsxFree(t->mem); memset(t, 0, sizeof(*t));
 }
