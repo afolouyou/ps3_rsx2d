@@ -159,3 +159,18 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_victim.fake.sprx
 add_custom_target(stage_rsx2d_victim DEPENDS
   ${CMAKE_CURRENT_BINARY_DIR}/rsx2d_victim.fake.sprx)
 add_dependencies(rsx2d_sample_self stage_rsx2d_victim)
+
+# Renderer-capacity build: submits exactly PS3_RSX2D_MAX_CMDS (=8192) textured
+# quads in one run, exercising the command and RSX vertex-buffer limits.
+add_executable(rsx2d_sample_stress ${RSX2D_SAMPLE_SOURCES})
+target_compile_definitions(rsx2d_sample_stress PRIVATE RSX2D_STRESS_8192=1)
+target_include_directories(rsx2d_sample_stress PRIVATE
+  ${CMAKE_SOURCE_DIR}/lib/include
+  ${PS3DK}/ppu/include
+  ${NIM_LIB})
+target_link_libraries(rsx2d_sample_stress PRIVATE
+  rsx2d rsx2d_quickmenu io rt lv2 m)
+ps3_rsx2d_add_self(rsx2d_sample_stress_self TARGET rsx2d_sample_stress
+                   NAME rsx2d_sample_stress)
+add_dependencies(rsx2d_sample_stress_self
+  stage_rsx2d_overlay stage_rsx2d_vsh stage_rsx2d_hook stage_rsx2d_victim)

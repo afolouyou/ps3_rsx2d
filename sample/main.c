@@ -1298,8 +1298,27 @@ int main(s32 argc, const char *argv[])
     }
 
     /* Quick Menu last: it is the topmost layer, and the renderer sorts
-     * translucent quads after everything else regardless of this order. */
+     * translucent quads after everything else because it submits them last. */
     count = qm_draw(&menu, cmds, count, MAX_COMMANDS);
+
+#ifdef RSX2D_STRESS_8192
+    /* Capacity probe: one contiguous textured run fills every command and
+     * texture-vertex slot. Keep it immediately before draw so demo/UI work
+     * above does not reduce the exact 8192-command payload. */
+    for (i = 0; i < MAX_COMMANDS; i++) {
+      cmds[i].kind = PS3_RSX2D_CMD_TEXTURED_QUAD;
+      cmds[i].x = (i & 127) * 10;
+      cmds[i].y = (i >> 7) * 12;
+      cmds[i].w = 10;
+      cmds[i].h = 12;
+      cmds[i].u0 = 0;
+      cmds[i].v0 = 0;
+      cmds[i].u1 = PS3_RSX2D_UV_SCALE;
+      cmds[i].v1 = PS3_RSX2D_UV_SCALE;
+      cmds[i].color = 0xffffffu;
+    }
+    count = MAX_COMMANDS;
+#endif
 
     ps3_rsx2d_clear(bg);
     ps3_rsx2d_draw(cmds, count);
