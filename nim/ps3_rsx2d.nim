@@ -23,6 +23,7 @@ const
   CmdTexQuad* = 2'u32
   CmdBlendRect* = 3'u32
   CmdTexQuadUi* = 4'u32
+  CmdTexQuadAlpha* = 5'u32
   UVScale* = 1024'u32
 
   Presentation30Hz* = 30
@@ -64,6 +65,11 @@ proc putQuad*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
 proc putQuadUi*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
                 u0, v0, u1, v1: cint, color: uint32) =
   cmds[i] = Cmd(kind: CmdTexQuadUi, x: x, y: y, w: w, h: h,
+                u0: u0, v0: v0, u1: u1, v1: v1, color: color)
+
+proc putQuadAlpha*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
+                   u0, v0, u1, v1: cint, color: uint32) =
+  cmds[i] = Cmd(kind: CmdTexQuadAlpha, x: x, y: y, w: w, h: h,
                 u0: u0, v0: v0, u1: u1, v1: v1, color: color)
 
 proc putBlend*(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,

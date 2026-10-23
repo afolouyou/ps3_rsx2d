@@ -13,6 +13,11 @@ proc putQuad(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
   cmds[i] = Cmd(kind: CmdTexQuad, x: x, y: y, w: w, h: h,
                 u0: u0, v0: v0, u1: u1, v1: v1, color: color)
 
+proc putQuadAlpha(cmds: ptr UncheckedArray[Cmd], i: int, x, y, w, h: cint,
+                  u0, v0, u1, v1: cint, color: uint32) =
+  cmds[i] = Cmd(kind: CmdTexQuadAlpha, x: x, y: y, w: w, h: h,
+                u0: u0, v0: v0, u1: u1, v1: v1, color: color)
+
 proc rsx2d_nim_frame*(cmds: ptr Cmd, max_cmds: cint): cint {.exportc.} =
   var i = 0
   if max_cmds < 2:
@@ -27,6 +32,10 @@ proc rsx2d_nim_frame*(cmds: ptr Cmd, max_cmds: cint): cint {.exportc.} =
                        "Nim ILP32".cstring, 1.cint, 0xe0ffffff'u32)
   if textEnd > i.cint:
     i = int(textEnd)
+  if i < int(max_cmds):
+    putQuadAlpha(arr, i, 680.cint, 380.cint, 128.cint, 128.cint,
+                 0.cint, 0.cint, 512.cint, 512.cint, 0x804080ff'u32)
+    inc i
   result = i.cint
 
 proc rsx2d_nim_tag*(): cstring {.exportc.} =

@@ -52,6 +52,10 @@
 #define PS3_RSX2D_CMD_BLEND_RECT    3u
 #define PS3_RSX2D_CMD_TEXTURED_QUAD 2u
 #define PS3_RSX2D_CMD_TEXTURED_QUAD_UI 4u
+/* Scene-atlas sprite with alpha cutout and constant-alpha fade. The alpha
+ * byte of color is honored; RGB remains a tint. This is separate from the
+ * legacy opaque TEXTURED_QUAD so bare 0xRRGGBB sprite callers stay valid. */
+#define PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA 5u
 
 /* Fixed-point UV encoding used by TEXTURED_QUAD and TEXTURED_QUAD_UI
  * (matches the old glyph path): u0..v1 are 16:0 fixed point over [0, 1] in

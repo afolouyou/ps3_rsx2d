@@ -748,8 +748,11 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
       emit_fill((float *)g_blend_verts + blend_count * 4 * PS3_RSX2D_FILL_FLOATS,
                 c->x, c->y, c->w, c->h, c->color);
       slot = blend_count++;
-    } else if (c->kind == PS3_RSX2D_CMD_TEXTURED_QUAD && tex_count < PS3_RSX2D_MAX_TEX_QUADS) {
-      emit_texquad((float *)g_tex_verts + tex_count * 4 * PS3_RSX2D_TEX_FLOATS, c, 0);
+    } else if ((c->kind == PS3_RSX2D_CMD_TEXTURED_QUAD ||
+                c->kind == PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA) &&
+               tex_count < PS3_RSX2D_MAX_TEX_QUADS) {
+      emit_texquad((float *)g_tex_verts + tex_count * 4 * PS3_RSX2D_TEX_FLOATS, c,
+                   c->kind == PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA);
       slot = tex_count++;
     } else if (c->kind == PS3_RSX2D_CMD_TEXTURED_QUAD_UI && ui_count < PS3_RSX2D_MAX_TEX_QUADS) {
       emit_texquad((float *)g_ui_verts + ui_count * 4 * PS3_RSX2D_TEX_FLOATS, c, 1);
@@ -759,7 +762,9 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
       continue;
 
     if (runs_n > 0 && g_draw_runs[runs_n - 1].kind == c->kind &&
-        (c->kind != PS3_RSX2D_CMD_BLEND_RECT && c->kind != PS3_RSX2D_CMD_TEXTURED_QUAD_UI ||
+        ((c->kind != PS3_RSX2D_CMD_BLEND_RECT &&
+          c->kind != PS3_RSX2D_CMD_TEXTURED_QUAD_UI &&
+          c->kind != PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA) ||
          g_draw_runs[runs_n - 1].alpha == alpha)) {
       g_draw_runs[runs_n - 1].count++;
     } else {
@@ -805,6 +810,20 @@ void ps3_rsx2d_draw(const ps3_rsx2d_cmd *commands, int count)
     case PS3_RSX2D_CMD_TEXTURED_QUAD:
       if (g_tex_mem == NULL || g_tex_w <= 0 || g_tex_h <= 0) break;
       tex_pass_begin(g_tex_mem, g_tex_offset, g_tex_w, g_tex_h, g_tex_fp, g_tex_fp_offset);
+      tex_pass_draw(g_tex_verts, run->first, run->count);
+      break;
+    case PS3_RSX2D_CMD_TEXTURED_QUAD_ALPHA:
+      if (ca == 0u || g_tex_mem == NULL || g_tex_w <= 0 || g_tex_h <= 0) break;
+      /* RPCS3 ignores ordinary fragment SRC_ALPHA on the display buffer.
+       * texui provides a stable texel-alpha cutout; the command alpha fades
+       * that cutout through the constant-alpha blend register. */
+      tex_pass_begin(g_tex_mem, g_tex_offset, g_tex_w, g_tex_h,
+                     g_texui_fp, g_texui_fp_offset);
+      rsxSetBlendColor(g_ctx, ca, ca);
+      rsxSetBlendFunc(g_ctx, GCM_CONSTANT_ALPHA, GCM_ONE_MINUS_CONSTANT_ALPHA,
+                      GCM_CONSTANT_ALPHA, GCM_ONE_MINUS_CONSTANT_ALPHA);
+      rsxSetBlendEquation(g_ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+      rsxSetBlendEnable(g_ctx, GCM_TRUE);
       tex_pass_draw(g_tex_verts, run->first, run->count);
       break;
     case PS3_RSX2D_CMD_TEXTURED_QUAD_UI:
