@@ -76,7 +76,7 @@
  * PS3_RSX2D_UV_SCALE units (e.g. u0=0 takes 0, u1=PS3_RSX2D_UV_SCALE takes
  * 1.0). The two passes share the encoding; only the texture they resolve it
  * against differs. */
-#define PS3_RSX2D_UV_SCALE 1024
+#define PS3_RSX2D_UV_SCALE 4096
 
 typedef struct ps3_rsx2d_cmd {
   uint32_t kind;

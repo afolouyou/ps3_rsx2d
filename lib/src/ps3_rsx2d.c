@@ -672,8 +672,11 @@ static void tex_pass_begin(void *mem, u32 offset, int tw, int th,
 
   rsxTextureControl(g_ctx, g_tex_unit->index, GCM_TRUE, 0 << 8, 12 << 8,
                     GCM_TEXTURE_MAX_ANISO_1);
+  /* The renderer is for pixel-art sprites at integer scales. Point sampling
+   * keeps every source texel exact; linear sampling blended neighbouring
+   * atlas cells at tile edges and produced a visible grid across the map. */
   rsxTextureFilter(g_ctx, g_tex_unit->index, 0,
-                   GCM_TEXTURE_LINEAR, GCM_TEXTURE_LINEAR, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+                   GCM_TEXTURE_NEAREST, GCM_TEXTURE_NEAREST, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
   rsxTextureWrapMode(g_ctx, g_tex_unit->index,
                      GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_CLAMP_TO_EDGE,
                      GCM_TEXTURE_CLAMP_TO_EDGE, 0, GCM_TEXTURE_ZFUNC_LESS, 0);

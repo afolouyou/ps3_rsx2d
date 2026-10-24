@@ -26,7 +26,7 @@ const
   CmdTexQuadAlpha* = 5'u32
   CmdSetClip* = 6'u32
   CmdResetClip* = 7'u32
-  UVScale* = 1024'u32
+  UVScale* = 4096'u32
   TextureSlotShift* = 8'u32
 
   Presentation30Hz* = 30

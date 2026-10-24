@@ -30,7 +30,7 @@ int ps3_rsx2d_ui_blend(ps3_rsx2d_cmd *cmds, int i, int max,
                        int x, int y, int w, int h, uint32_t argb);
 
 /* Append one sub-rect of the UI texture (ps3_rsx2d_set_ui_texture) as a
- * TEXTURED_QUAD_UI: `uv` is {u0, v0, u1, v1} in PS3_RSX2D_UV_SCALE (1024)
+ * TEXTURED_QUAD_UI: `uv` is {u0, v0, u1, v1} in PS3_RSX2D_UV_SCALE (4096)
  * fixed-point units, so an icon sheet hands out precomputed UVs unchanged.
  *
  * Unlike ps3_rsx2d_ui_blend, the alpha byte of `argb` reaches the fragment, so

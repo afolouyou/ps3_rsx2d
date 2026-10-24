@@ -143,7 +143,7 @@ XDG_CACHE_HOME=$PWD/../../.cache python3 tools/probe_sub_column.py \
   (`FILL_RECT`, 7 floats/vertex, blend **off**), translucent quads
   (`BLEND_RECT`, color `0xAARRGGBB`, drawn in per-alpha runs via constant-color
   blending), then textured quads (`TEXTURED_QUAD`, 9 floats/vertex, half-float
-  UVs in `PS3_RSX2D_UV_SCALE=1024` units, src-alpha blend, `A8R8G8B8` LINEAR),
+  UVs in `PS3_RSX2D_UV_SCALE=4096` units, point-sampled for pixel-art sprites, src-alpha blend, `A8R8G8B8` LINEAR),
   and finally UI-atlas textured quads (`TEXTURED_QUAD_UI`, same vertex
   layout, sampling the *second* texture — see below).
   A run changes pipeline only when its submitted kind/alpha changes; callers
