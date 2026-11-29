@@ -34,6 +34,11 @@ cmake --build build
 
 `RSX2D_QUICKMENU_DIR` defaults to `../../exPS3/ui/quick-menu`.
 
+The stock PPC64 PSL1GHT lane initializes GCM through the public local-context
+wrapper and selects `GCM_DEFAULT_FIFO_MODE_CONDITIONAL` before initialization.
+This avoids a textured-vertex-program FIFO stall seen with RPCS3's default
+FIFO mode. The legacy 32-bit SDK path keeps `rsxInit()`.
+
 ## Sample variants
 
 `sample/` builds the same frames under different defines, because RPCS3 drops

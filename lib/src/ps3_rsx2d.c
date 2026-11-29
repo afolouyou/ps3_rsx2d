@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <sysutil/video.h>
 #include <rsx/gcm_sys.h>
+#include <rsx/mm.h>
 #include <rsx/rsx.h>
 
 #include "ps3_rsx2d.h"
@@ -47,6 +48,28 @@ static void sync_range(void *ptr, u32 size)
     p += 32;
   }
   __asm__ __volatile__("eieio\n\tisync" : : : "memory");
+}
+
+/* The stock PPC64 PSL1GHT lane exposes GCM's public context wrapper with
+ * 32-bit PRX pointers.  Keep that context local to this renderer rather than
+ * routing it through rsxInit's global gGcmContext wrapper: every submission
+ * below already uses g_ctx explicitly.  The legacy staged SDK retains its
+ * proven rsxInit path. */
+static int rsx2d_init_context(void *host_addr, u32 host_size)
+{
+#if defined(__powerpc64__)
+  if (gcmInitDefaultFifoMode(GCM_DEFAULT_FIFO_MODE_CONDITIONAL) != 0)
+    return 0;
+  if (gcmInitBody(&g_ctx, PS3_RSX2D_CB_SIZE, host_size, host_addr) != 0 ||
+      g_ctx == NULL)
+    return 0;
+  return rsxHeapInit() != 0;
+#else
+  if (rsxInit(&g_ctx, PS3_RSX2D_CB_SIZE, host_size, host_addr) != 0 ||
+      g_ctx == NULL)
+    return 0;
+  return 1;
+#endif
 }
 
 static void wait_finish(gcmContextData *context, u32 label_value)
@@ -329,8 +352,7 @@ int ps3_rsx2d_init(void *host_addr, uint32_t host_size)
   if (host_addr == NULL)
     return 0;
 
-  rsxInit(&g_ctx, PS3_RSX2D_CB_SIZE, host_size, host_addr);
-  if (g_ctx == NULL)
+  if (!rsx2d_init_context(host_addr, host_size))
     return 0;
 
   if (videoGetState(0, 0, &state) != 0 || state.state != 0) {
